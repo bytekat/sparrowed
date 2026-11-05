@@ -280,6 +280,14 @@ async fn handle(call: Call, shared: &Shared) -> Result<Reply> {
 async fn power_off() {
     tokio::time::sleep(Duration::from_millis(50)).await;
     info!("shutdown requested by host");
+    // Give freed blocks back to the Mac (the data disk is a sparse file).
+    let _ = tokio::time::timeout(
+        Duration::from_secs(10),
+        tokio::process::Command::new("fstrim")
+            .arg(DATA_MOUNT)
+            .status(),
+    )
+    .await;
     let _ = tokio::process::Command::new("/sbin/poweroff")
         .status()
         .await;
@@ -401,8 +409,8 @@ async fn docker_watch(shared: Arc<Shared>) {
 /// start/die in between is lost.
 async fn follow_events(shared: &Shared) -> Result<()> {
     let mut s = UnixStream::connect(docker::DOCKER_SOCK).await?;
-    // filters={"type":["container"],"event":["start","die"]}
-    let path = "/events?filters=%7B%22type%22%3A%5B%22container%22%5D%2C%22event%22%3A%5B%22start%22%2C%22die%22%5D%7D";
+    // filters={"type":["container","image"],"event":["start","die","pull"]}
+    let path = "/events?filters=%7B%22type%22%3A%5B%22container%22%2C%22image%22%5D%2C%22event%22%3A%5B%22start%22%2C%22die%22%2C%22pull%22%5D%7D";
     s.write_all(&docker::get_request(path)).await?;
     let mut reader = BufReader::new(s);
     let mut header = Vec::new();
@@ -442,6 +450,7 @@ async fn follow_events(shared: &Shared) -> Result<()> {
         match (ev.kind.as_str(), ev.action.as_str()) {
             ("container", "start") => container_started(shared, &id).await,
             ("container", "die") => container_stopped(shared, &id),
+            ("image", "pull") => image_pulled(shared, &id).await,
             _ => {}
         }
     }
@@ -470,6 +479,22 @@ async fn container_started(shared: &Shared, id: &str) {
     for p in ports {
         info!(port = p.port, proto = %p.proto, container = %p.container_name, "port published");
         let _ = shared.events.send(Event::Port(p));
+    }
+}
+
+async fn image_pulled(shared: &Shared, image: &str) {
+    let path = format!("/images/{}/json", docker::encode_segment(image));
+    let Ok((200, body)) = docker_get(&path).await else {
+        return;
+    };
+    if let Some(arch) = docker::image_arch(&body) {
+        if arch != "arm64" {
+            info!(%image, %arch, "pulled a non-arm64 image (runs through Rosetta)");
+            let _ = shared.events.send(Event::ForeignImage {
+                image: image.to_string(),
+                arch,
+            });
+        }
     }
 }
 

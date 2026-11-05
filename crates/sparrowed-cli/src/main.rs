@@ -339,6 +339,17 @@ fn print_status(s: &Status) {
             println!("Rollback:    {r}");
         }
     }
+    if !s.foreign_images.is_empty() {
+        println!(
+            "Note:        {} run through Rosetta (slower than arm64 images): {}",
+            if s.foreign_images.len() == 1 {
+                "this image will"
+            } else {
+                "these images will"
+            },
+            s.foreign_images.join(", ")
+        );
+    }
     if let Some(e) = &s.last_error {
         println!("Last error:  {e}");
     }

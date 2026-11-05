@@ -47,6 +47,9 @@ pub struct Status {
     pub stats: Option<crate::control::Stats>,
     /// Active Docker API connections through the proxy.
     pub api_connections: u32,
+    /// Recently pulled images that are not linux/arm64 (run via Rosetta).
+    #[serde(default)]
+    pub foreign_images: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

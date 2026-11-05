@@ -291,3 +291,115 @@ UDP is forwarded cleanly through gvproxy's forwarder (`"protocol": "udp"`).
   `::1` first.
 - An unpinned `docker-compose` ran the sample on Docker Desktop (the current
   context) instead of sparrowed. The e2e scripts now always pin `DOCKER_HOST`.
+
+## M4 — files, Rosetta and lifecycle
+
+**Gate:** bind mounts work both ways; `uname -m` prints `x86_64` for amd64;
+idle stop and on-demand restart work; idle memory < 60 MB; a stopped VM holds no memory.
+
+### Bind mounts at the same absolute path (virtiofs)
+
+```
+$ B=/Users/mubasheerck/Development/sparrowed/build/e2e-bind
+$ docker run --rm -v "$B:$B" -w "$B" alpine sh -c 'cat from-mac.txt; echo ... > from-container.txt; pwd'
+container sees: written on the Mac
+/Users/mubasheerck/Development/sparrowed/build/e2e-bind
+mac sees: written in the container
+-rw-r--r--  1 mubasheerck  staff  25 ... from-container.txt      (owned by the user on the Mac)
+/tmp/spX...  -> tmp-ok          (host /private/tmp, also visible as /tmp)
+/var/folders/56/.../T/tmp.ZZq2q3VNhA -> tmpdir-ok      ($TMPDIR)
+```
+
+Edits made on the Mac while a container runs:
+
+```
+echo v2-longer-content > live2.txt
+after +0s: v2-                  <- size still cached (FUSE attribute cache)
+after +1s: v2-longer-content
+editor-style save (write temp + rename): visible immediately
+```
+
+Known limitation: VZ's virtiofs server caches attributes for about 1 s, so an
+in-place rewrite can look stale for up to a second. Editors that save via
+rename are unaffected. This is in addition to the documented v1 limit that
+file-change events do not cross virtiofs.
+
+### Rosetta (linux/amd64)
+
+```
+$ docker run --rm --platform linux/amd64 alpine:3.24 uname -m
+x86_64
+$ docker run --rm --platform linux/amd64 python:3.13-alpine python -c 'import platform,sys; ...'
+x86_64 3.13.18
+$ sparrowed status
+Note:        this image will run through Rosetta (slower than arm64 images): alpine:3.24 (linux/amd64)
+```
+
+Pulling an amd64 variant used to overwrite the arm64 tag (classic overlay2
+store). The guest now uses Docker 29's containerd image store, so both
+platforms live under one tag:
+
+```
+Driver=overlayfs [driver-type io.containerd.snapshotter.v1]
+default: aarch64  amd64: x86_64
+alpine:3.24   ├─ linux/amd64 12.9MB   ├─ linux/arm64/v8 13.5MB
+```
+
+### Idle stop and on-demand restart
+
+```
+$ sparrowed config set vm.idle_stop 1m        (no containers running)
+idle test start 00:41:31
+INFO sparrowedd::engine: idle stop idle_s=61
+00:42:37 Engine:      stopped
+$ docker ps          ->  1.47 s, boots the VM again
+Engine:      running (cold start 1374 ms, up 0s)
+```
+
+### Memory (release build)
+
+```
+== engine running, idle (no containers)
+sparrowedd  11.9 MB
+gvproxy     16.2 MB
+sparrowedd + gvproxy: 28.2 MB (target < 60 MB)
+== engine stopped
+sparrowedd  12.8 MB; gvproxy not running (started per boot)
+VZ VirtualMachine processes: running 2 (ours 565 MB RSS + Docker Desktop's), after stop 1 (Docker Desktop's only)
+```
+
+A stopped VM holds no memory: the framework's VM process for sparrowed exits.
+
+### Clock sync
+
+```
+host:  19:15:12
+guest after skew: 18:15:12                  (guest clock set back by 1 h)
+guest re-synced within ~60s: drift now 0s
+INFO sparrowedd::engine: guest clock sync woke=false stepped=true drift_ms=3600127
+```
+
+Wake detection (wall clock advancing more than the monotonic clock) has a
+unit test. **Not run:** the real `pmset sleepnow` test, because it would put
+this Mac to sleep mid-session. Run it by hand: `pmset sleepnow`, wake the Mac,
+then `tests/e2e/guest-exec.sh date -u` and compare with `date -u`.
+
+### zram swap and TRIM
+
+```
+/dev/zram0  partition  745396  0  100        comp_algorithm: lzo-rle lzo lz4 [zstd]
+data.img allocated before: 929MiB
+after writing 1 GiB: 1706MiB
+after deleting it (no trim): 1707MiB
+/mnt/data: 66480320512 bytes trimmed
+after fstrim: 666MiB
+```
+
+TRIM passes through VZ's block device and punches holes in the sparse file.
+The agent now trims on every shutdown and the daemon trims hourly, so
+`sparrowed disk compact` is not needed.
+
+### Sizing
+
+On the 8 GB M1, defaults resolve to 4 CPUs / 3 GiB / 15 min idle stop / 64 GiB
+sparse disk / zram 25 % (745 MB). Unit tests cover 4 GB, 16 GB and 64 GB hosts.

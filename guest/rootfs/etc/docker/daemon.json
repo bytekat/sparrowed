@@ -1,11 +1,10 @@
 {
   "hosts": ["unix:///var/run/docker.sock"],
   "data-root": "/var/lib/docker",
-  "storage-driver": "overlay2",
   "log-driver": "local",
   "log-opts": { "max-size": "10m", "max-file": "3" },
   "userland-proxy": false,
-  "features": { "buildkit": true },
+  "features": { "buildkit": true, "containerd-snapshotter": true },
   "builder": { "gc": { "enabled": true, "defaultReservedSpace": "10GB" } },
   "live-restore": false
 }

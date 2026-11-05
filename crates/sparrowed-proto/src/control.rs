@@ -117,6 +117,9 @@ pub enum Event {
     Port(PortEvent),
     /// The agent lost contact with dockerd.
     DockerDown { reason: String },
+    /// An image for another architecture (e.g. linux/amd64) was pulled; it
+    /// runs through Rosetta, more slowly than a native arm64 image.
+    ForeignImage { image: String, arch: String },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]

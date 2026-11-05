@@ -119,6 +119,29 @@ pub fn running_ids(list_json: &[u8]) -> Result<Vec<String>, serde_json::Error> {
     Ok(items.into_iter().map(|i| i.id).collect())
 }
 
+/// `Architecture` of `GET /images/{name}/json`.
+pub fn image_arch(body: &[u8]) -> Option<String> {
+    #[derive(Deserialize)]
+    struct I {
+        #[serde(rename = "Architecture")]
+        arch: String,
+    }
+    serde_json::from_slice::<I>(body).ok().map(|i| i.arch)
+}
+
+/// Percent-encode a path segment (image references contain `/` and `:`).
+pub fn encode_segment(s: &str) -> String {
+    let mut out = String::new();
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
 /// `Version` field from `GET /version`.
 pub fn version_of(body: &[u8]) -> Option<String> {
     #[derive(Deserialize)]
@@ -173,6 +196,14 @@ mod tests {
         assert_eq!(
             version_of(br#"{"Version":"29.9.3","ApiVersion":"1.56"}"#).as_deref(),
             Some("29.9.3")
+        );
+        assert_eq!(
+            image_arch(br#"{"Id":"sha256:x","Architecture":"amd64","Os":"linux"}"#).as_deref(),
+            Some("amd64")
+        );
+        assert_eq!(
+            encode_segment("library/alpine:3.24"),
+            "library%2Falpine%3A3.24"
         );
     }
 }

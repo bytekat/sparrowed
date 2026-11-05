@@ -28,6 +28,13 @@ const BOOT_TIMEOUT: Duration = Duration::from_secs(30);
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(20);
 const CLOCK_TICK: Duration = Duration::from_secs(5);
 const CLOCK_RESYNC: Duration = Duration::from_secs(60);
+const TRIM_INTERVAL: Duration = Duration::from_secs(3600);
+
+/// The Mac slept if the wall clock advanced noticeably more than the
+/// monotonic clock (`Instant` stops while the Mac sleeps).
+pub fn woke_from_sleep(mono: Duration, wall: Duration) -> bool {
+    wall > mono + Duration::from_secs(2)
+}
 
 /// Everything that exists only while the VM runs.
 struct Running {
@@ -48,6 +55,7 @@ struct Info {
     stats: Option<Stats>,
     ports: Vec<ForwardedPort>,
     last_rollback: Option<String>,
+    foreign_images: Vec<String>,
 }
 
 pub struct Engine {
@@ -170,6 +178,7 @@ impl Engine {
             }),
             stats: i.stats.clone(),
             api_connections: self.api_connections(),
+            foreign_images: i.foreign_images.clone(),
         })
     }
 
@@ -690,6 +699,17 @@ async fn event_loop(
                 Some(Event::Ready { docker_version, .. }) => {
                     engine.with_info(|i| i.docker_version = Some(docker_version));
                 }
+                Some(Event::ForeignImage { image, arch }) => {
+                    warn!(%image, %arch, "image is linux/{arch}: it runs through Rosetta and is slower than a native arm64 image");
+                    engine.with_info(|i| {
+                        let label = format!("{image} (linux/{arch})");
+                        i.foreign_images.retain(|x| x != &label);
+                        i.foreign_images.push(label);
+                        if i.foreign_images.len() > 20 {
+                            i.foreign_images.remove(0);
+                        }
+                    });
+                }
                 Some(Event::DockerDown { reason }) => {
                     warn!(%reason, "dockerd went away inside the guest");
                     engine.with_info(|i| i.docker_version = None);
@@ -748,13 +768,14 @@ async fn clock_and_stats(engine: Arc<Engine>, control: Arc<StdMutex<ControlClien
     let mut last_mono = Instant::now();
     let mut last_wall = SystemTime::now();
     let mut last_sync = Instant::now();
+    let mut last_trim = Instant::now();
     let mut ticks: u64 = 0;
     loop {
         tokio::time::sleep(CLOCK_TICK).await;
         ticks += 1;
         let mono = last_mono.elapsed();
         let wall = last_wall.elapsed().unwrap_or_default();
-        let woke = wall > mono + Duration::from_secs(2);
+        let woke = woke_from_sleep(mono, wall);
         last_mono = Instant::now();
         last_wall = SystemTime::now();
         let Some(c) = control.lock().ok().map(|c| c.clone()) else {
@@ -775,6 +796,14 @@ async fn clock_and_stats(engine: Arc<Engine>, control: Arc<StdMutex<ControlClien
                 Err(e) => debug!(error = %e, "set_time failed"),
             }
             last_sync = Instant::now();
+        }
+        if last_trim.elapsed() >= TRIM_INTERVAL {
+            match c.call(Call::Fstrim, Duration::from_secs(120)).await {
+                Ok(Reply::Fstrim { trimmed_bytes }) => debug!(trimmed_bytes, "periodic fstrim"),
+                Ok(_) => {}
+                Err(e) => debug!(error = %e, "fstrim failed"),
+            }
+            last_trim = Instant::now();
         }
         if ticks % 2 == 0 {
             if let Ok(Reply::Stats(s)) = c.call(Call::Stats, Duration::from_secs(5)).await {
@@ -823,6 +852,17 @@ mod tests {
             "console=hvc0 quiet sparrowed.shares=s0:/Users/me,s1:/Volumes/My%20Disk%2C2 sparrowed.rosetta=1"
         );
         assert_eq!(kernel_cmdline(&[], false), "console=hvc0 quiet");
+    }
+
+    #[test]
+    fn wake_detection() {
+        let s = Duration::from_secs;
+        assert!(!woke_from_sleep(s(5), s(5)));
+        assert!(!woke_from_sleep(s(5), s(6)), "small jitter is not a wake");
+        assert!(
+            woke_from_sleep(s(5), s(3600)),
+            "an hour of wall time in 5 s of uptime"
+        );
     }
 
     #[test]
