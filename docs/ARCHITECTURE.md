@@ -164,7 +164,7 @@ Networking runs in user mode through gvproxy, published ports are bound to `loca
 **Publishing ports to `localhost`**
 
 1. The agent subscribes to Docker events. When a container with published ports starts, it sends `{proto, port}` to `sparrowedd`.
-2. `sparrowedd` calls gvproxy's forwarder API to expose `127.0.0.1:<port>` → `192.168.127.2:<port>`, and unexposes it when the container stops.
+2. `sparrowedd` calls gvproxy's forwarder API to expose `127.0.0.1:<port>` and `[::1]:<port>` (macOS resolves `localhost` to `::1` first) → `192.168.127.2:<port>`, and unexposes them when the container stops.
 3. If a port is already taken on the Mac, `sparrowed status` and the menu-bar app name the container and the port.
 
 Ports bind to **127.0.0.1 even when `compose.yaml` asks for 0.0.0.0**. Exposing them to the LAN is opt-in (`network.expose_to_lan = true`). TCP is required for v1; UDP ships if gvproxy's forwarder supports it cleanly (verify in M3).
@@ -435,12 +435,12 @@ Each risk below has a fallback, and none blocks starting M0. Claude Code should 
 | --- | --- | --- | --- |
 | `linux-virt` kernel config | Missing an option (vsock, erofs, nftables, binfmt) | Build the same LTS source with Alpine's config plus a fragment | **Settled M0:** `linux-virt` 6.18.60 has all 57 required options. virtio-blk, virtio-net, vsock, erofs, ext4, overlay and virtiofs are modules (`=m`), so the initramfs loads them; virtio-pci and virtio-console are built in. No custom kernel needed. |
 | Guest download size | Over the 80 MB target | Trim modules, zstd EROFS | **Measured M0:** 66.5 MiB total (Image.zst 8.2 MiB, initramfs 1.1 MiB, root.erofs.zst 57.1 MiB). Docker static binaries dominate. |
-| gvproxy in-VM API | gvproxy serves its forwarder API inside the VM at `192.168.127.1:80`, so any container could open ports on the Mac | Always start gvproxy with `-api-token-file` (random 0600 token never given to the guest) and use `-services` (no `/connect`) for the host API | M3 |
+| gvproxy in-VM API | gvproxy serves its forwarder API inside the VM at `192.168.127.1:80`, so any container could open ports on the Mac | Always start gvproxy with `-api-token-file` (random 0600 token never given to the guest) and use `-services` (no `/connect`) for the host API | **Done M3:** sparrowedd writes a fresh 64-hex-char token (0600) per boot and passes `-services`, `-ssh-port=-1`. |
 | `objc2-virtualization` maturity (0.3.x) | Gaps in the bindings for newer VZ APIs | A small Swift shim exposed over a C ABI | **Settled M1:** 0.3.2 covers everything used (Linux boot loader, virtio blk/net/fs/vsock/balloon/entropy/console, Rosetta share, delegates via `define_class!`); no shim needed. |
 | Cold-start time | Over the 3 s target | Custom kernel, trimmed OpenRC | **Measured M1:** 0.86–1.03 s power-on to Docker `/_ping` on the M1 (VZ start ≈ 0.15 s, kernel + initramfs ≈ 0.35 s, OpenRC → dockerd ready ≈ 0.5 s). First boot after install: 3.0 s (formats the data disk). |
 | TRIM/discard through VZ disks | The data disk never shrinks after `docker prune` | `sparrowed disk compact` (offline copy into a new sparse file) | M4 |
-| gvproxy DNS on corporate VPNs | Split-DNS names don't resolve in containers | Forward DNS to the macOS resolver through `sparrowedd` | M3 |
-| UDP port forwarding | Not supported cleanly by gvproxy's forwarder | Document as TCP-only in v1 | M3 |
+| gvproxy DNS on corporate VPNs | Split-DNS names don't resolve in containers | Forward DNS to the macOS resolver through `sparrowedd` | **M3, partly verified:** external names, `host.docker.internal` (built into gvproxy's protected `docker.internal.` zone) and DHCP search domains work. No VPN is available on the test Mac, so split DNS is **unverified**. gvproxy answers A/CNAME through Go's resolver and forwards other types to the nameservers in `/etc/resolv.conf`. Test on a VPN before v1.0 and keep the fallback ready. |
+| UDP port forwarding | Not supported cleanly by gvproxy's forwarder | Document as TCP-only in v1 | **Settled M3:** supported. `-p 5300:5300/udp` listens on 127.0.0.1:5300 and datagrams reach the container. |
 | Seccomp in Docker static builds | Default profile not active | Use Alpine's `docker` package for the engine | **Settled M2:** active. `docker info` shows `name=seccomp,profile=builtin`; containers run with `Seccomp: 2`; the static runc links libseccomp 2.6.0. |
 | `hello-world` from a stopped VM | Over 5 s | — | **Measured M2:** 1.15–1.37 s with the image cached (on-demand boot included). |
 | Ad-hoc signing | Install friction; no official Homebrew cask | `curl` installer plus a source-built tap formula; notarize later | Ongoing |

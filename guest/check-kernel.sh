@@ -68,6 +68,7 @@ BRIDGE:bridge
 BRIDGE_NETFILTER:br_netfilter
 VETH:veth
 BINFMT_MISC:binfmt_misc
+PACKET:af_packet
 ZRAM:zram
 ZRAM_BACKEND_ZSTD
 ZSTD_COMPRESS

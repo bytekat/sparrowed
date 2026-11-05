@@ -25,7 +25,7 @@ ENTITLEMENTS := entitlements/sparrowedd.entitlements
 GUEST_VERSION ?= $(shell cat guest/VERSION)
 # Container CLI used for `make guest` (docker, or sparrowed's own docker from M2 on).
 CONTAINER ?= docker
-CONTAINER_CONTEXT ?=
+CONTAINER_CONTEXT ?= $(shell docker context inspect sparrowed >/dev/null 2>&1 && echo sparrowed)
 CTR := $(CONTAINER) $(if $(CONTAINER_CONTEXT),--context $(CONTAINER_CONTEXT),)
 
 .PHONY: build release codesign agent guest lock-guest fetch-guest host-tools install-dev \

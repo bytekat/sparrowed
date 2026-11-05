@@ -11,6 +11,7 @@ vmw_vsock_virtio_transport
 virtiofs
 zram
 loop
+af_packet
 # filesystems
 erofs
 ext4

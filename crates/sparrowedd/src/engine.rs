@@ -533,7 +533,18 @@ impl Engine {
                     return;
                 }
                 let result = match gv.lock().await.as_ref() {
-                    Some(g) => g.expose(&local, ev.port, ev.proto).await,
+                    Some(g) => {
+                        let r = g.expose(&local, ev.port, ev.proto).await;
+                        // macOS resolves `localhost` to ::1 first; some
+                        // clients never fall back to 127.0.0.1.
+                        if r.is_ok() && !lan {
+                            let v6 = format!("[::1]:{}", ev.port);
+                            if let Err(e) = g.expose(&v6, ev.port, ev.proto).await {
+                                debug!(error = %e, "IPv6 loopback forward");
+                            }
+                        }
+                        r
+                    }
                     None => Err(anyhow!("no network (gvproxy not running)")),
                 };
                 let error = match result {
@@ -574,6 +585,9 @@ impl Engine {
                         if let Some(g) = gv.lock().await.as_ref() {
                             if let Err(e) = g.unexpose(&local, p.proto).await {
                                 debug!(error = %e, "unexpose");
+                            }
+                            if p.host_ip == "127.0.0.1" {
+                                let _ = g.unexpose(&format!("[::1]:{}", p.port), p.proto).await;
                             }
                         }
                         info!(%local, proto = %p.proto, "port forward removed");

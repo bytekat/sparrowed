@@ -212,3 +212,82 @@ all work. Invalid values are rejected with the reason, e.g.
 by default. The permission system blocked this overnight as "unauthorized
 persistence", so the tests start the daemon with `sparrowed start`, which
 spawns it in the background. Run `sparrowed setup` yourself to install it.
+
+## M3 — networking (gvproxy, DNS, published ports)
+
+**Gate:** the Compose sample (web + Postgres + Redis) answers on
+`localhost:8080`; `lsof` shows 127.0.0.1 only; UDP result recorded.
+
+All commands use `DOCKER_HOST=unix://$HOME/.sparrowed/run/docker.sock`.
+
+### Compose sample (`tests/e2e/compose`)
+
+```
+$ docker-compose up -d --build --wait          (58 s, first run incl. pulls + pip install)
+ Container compose-web-1 Healthy
+ Container compose-db-1 Healthy
+ Container compose-cache-1 Healthy
+$ curl http://localhost:8080/
+{"hits": 1, "postgres": "PostgreSQL 17.11 on aarch64-unknown-linux-musl"}
+HTTP 200
+$ curl "http://[::1]:8080/"
+{"hits": 3, "postgres": "PostgreSQL 17.11 on aarch64-unknown-linux-musl"}  HTTP 200 via [::1]
+$ lsof -nP -iTCP:8080 -sTCP:LISTEN
+gvproxy 35230 mubasheerck   10u  IPv6 ...  TCP [::1]:8080 (LISTEN)
+gvproxy 35230 mubasheerck   11u  IPv4 ...  TCP 127.0.0.1:8080 (LISTEN)
+```
+
+The counter kept counting (1 → 2 → 3) across a full daemon + VM restart, so
+container state persists on the data disk.
+
+### Published ports stay on loopback, even for `-p 0.0.0.0:…`
+
+```
+$ docker run -d -p 0.0.0.0:8090:80 nginx:alpine
+gvproxy 26838 ...  TCP 127.0.0.1:8090 (LISTEN)
+LAN 192.168.31.160:8090 -> refused
+$ docker rm -f web2   ->  listeners on 8090 after rm: 0
+```
+
+The opt-in works: with `network.expose_to_lan = true`, a new port listens on
+`*:8099` and the LAN IP answers 200. The default is back to `false`.
+
+### Port already in use on the Mac
+
+```
+$ python3 -m http.server 8095 --bind 127.0.0.1 &
+$ docker run -d --name clash -p 8095:80 nginx:alpine
+$ sparrowed status
+Ports:       127.0.0.1:8080/tcp -> web1
+             127.0.0.1:8095/tcp -> clash  NOT FORWARDED: port 8095 is already in use on this Mac
+```
+
+### host.docker.internal and DNS
+
+```
+$ docker run --rm alpine:3.24 sh -c 'getent hosts host.docker.internal; wget -qO- http://host.docker.internal:8095/'
+192.168.127.254   host.docker.internal  host.docker.internal
+<!DOCTYPE HTML> ...                     (served by the Mac's 127.0.0.1:8095)
+guest /etc/resolv.conf:  search lan / nameserver 192.168.127.1     (search domain from the Mac via DHCP)
+```
+
+### UDP
+
+```
+$ docker run -d -p 5300:5300/udp alpine:3.24 sh -c 'nc -u -l -p 5300 > /tmp/got'
+gvproxy ... UDP 127.0.0.1:5300
+(host) sendto 127.0.0.1:5300 "hello-udp-from-mac"
+container received: hello-udp-from-mac
+```
+
+UDP is forwarded cleanly through gvproxy's forwarder (`"protocol": "udp"`).
+
+### Bugs found and fixed
+
+- DHCP failed instantly because `udhcpc` needs `AF_PACKET` (`af_packet.ko`),
+  which module pruning had dropped. It is now kept and part of the kernel
+  check (58 features).
+- Added `[::1]` forwards next to `127.0.0.1`: macOS resolves `localhost` to
+  `::1` first.
+- An unpinned `docker-compose` ran the sample on Docker Desktop (the current
+  context) instead of sparrowed. The e2e scripts now always pin `DOCKER_HOST`.
