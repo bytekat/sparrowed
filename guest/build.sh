@@ -191,7 +191,9 @@ rm -rf "$ROOT/boot" "$ROOT/var/cache/apk" "$ROOT/etc/apk/cache" "$ROOT/usr/share
 mkdir -p "$ROOT/mnt/data" "$ROOT/run/rosetta" "$ROOT/Users" "$ROOT/Volumes" "$ROOT/private"
 
 log "root.erofs"
+# Reproducible: fixed timestamps (-T0) and a fixed filesystem UUID.
 mkfs.erofs -zlz4hc,12 -T0 --all-root -Eztailpacking,fragments -C65536 \
+	-U 5370a77e-0000-4000-8000-000000000001 \
 	"$OUT/root.erofs" "$ROOT" >/dev/null
 
 log "initramfs"
@@ -208,6 +210,7 @@ for m in $(grep -v '^#' "$SRC/guest/initramfs-modules.txt" | grep .); do
 	cp "$f" "$IRD/lib/modules/$m.ko"
 	echo "$m" >>"$IRD/etc/initramfs-modules"
 done
+find "$IRD" -exec touch -h -t 197001010000 {} +
 (cd "$IRD" && find . -print0 | sort -z | cpio --null -o -H newc --reproducible --quiet) |
 	zstd -19 -q >"$OUT/initramfs"
 

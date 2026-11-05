@@ -134,3 +134,81 @@ the shutdown request powers the VM off in about 3 s:
 - First bug found on hardware: the agent could not listen because nothing
   loaded `vmw_vsock_virtio_transport`. No hotplug daemon runs in the guest,
   so the initramfs now loads every virtio driver explicitly.
+
+## M2 — Docker engine through the socket proxy
+
+**Gate:** `docker run --rm hello-world` through the `sparrowed` context;
+`hello-world` from a stopped VM measured; seccomp active; sparrowed builds its
+own guest image.
+
+### Setup (context only; see "Not done" below)
+
+```
+$ sparrowed setup --no-use-context --no-launch-agent
+✓ Created Docker context `sparrowed` -> unix:///Users/mubasheerck/.sparrowed/run/docker.sock
+  docker-compose: keeping your existing plugin (/Applications/Docker.app/.../docker-compose); sparrowed's copy is at ~/.sparrowed/bin/docker-compose
+  docker-buildx: keeping your existing plugin (/Applications/Docker.app/.../docker-buildx); ...
+✓ Rosetta is installed: linux/amd64 images run through Rosetta
+$ docker context ls
+desktop-linux *   Docker Desktop          unix:///Users/mubasheerck/.docker/run/docker.sock
+sparrowed         sparrowed (local VM)    unix:///Users/mubasheerck/.sparrowed/run/docker.sock
+```
+
+Docker Desktop's current context and plugins were left untouched.
+
+### First `hello-world` (fresh data disk, image pulled through gvproxy)
+
+```
+$ docker --context sparrowed run --rm hello-world   ->  Hello from Docker!   (5.6 s incl. pull)
+```
+
+### seccomp
+
+```
+SecurityOptions=[name=seccomp,profile=builtin name=cgroupns] Cgroup=cgroupfs/v2 Storage=overlay2
+Kernel=6.18.60-0-virt OS=Alpine Linux v3.24 Mem=3053154304 CPUs=4 LogDriver=local
+$ docker run --rm alpine:3.24 grep Seccomp /proc/self/status
+Seccomp:	2
+Seccomp_filters:	1
+$ docker run --rm alpine:3.24 unshare -r true
+unshare: unshare(0x10000000): Operation not permitted      (blocked by the default profile)
+```
+
+The "Seccomp in Docker static builds" risk is settled: the static runc is built
+with libseccomp 2.6.0 and the default profile is active.
+
+### `hello-world` from a stopped VM (image cached), three runs
+
+```
+hello-world from stopped VM: 1.37 s
+hello-world from stopped VM: 1.15 s
+hello-world from stopped VM: 1.15 s
+```
+
+Target < 5 s. Each run started from `sparrowed stop`; the first API call booted the VM on demand.
+
+### sparrowed builds its own guest image
+
+```
+$ make guest CONTAINER=~/.sparrowed/bin/docker CONTAINER_CONTEXT=sparrowed
+... total 69922532 (66 MiB; target < 80 MB)          1:31 wall (Docker Desktop: 1:35)
+```
+
+The repo is bind-mounted from `$HOME` over virtiofs. The kernel `Image` is
+byte-identical to the Docker Desktop build. `root.erofs` and the initramfs
+differed (random EROFS UUID, module mtimes); the build now pins both. The
+self-built image boots and runs `hello-world`.
+
+### CLI
+
+`sparrowed status | logs [-s console|gvproxy] [-f] | config show/get/set/unset | doctor`
+all work. Invalid values are rejected with the reason, e.g.
+`vm.memory: must be between 512MiB and 75% of RAM (6GiB)` and
+`unknown config key "vm.gpu"`.
+
+### Not done: LaunchAgent installation
+
+`sparrowed setup` installs `~/Library/LaunchAgents/dev.sparrowed.sparrowedd.plist`
+by default. The permission system blocked this overnight as "unauthorized
+persistence", so the tests start the daemon with `sparrowed start`, which
+spawns it in the background. Run `sparrowed setup` yourself to install it.

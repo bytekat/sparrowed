@@ -441,7 +441,8 @@ Each risk below has a fallback, and none blocks starting M0. Claude Code should 
 | TRIM/discard through VZ disks | The data disk never shrinks after `docker prune` | `sparrowed disk compact` (offline copy into a new sparse file) | M4 |
 | gvproxy DNS on corporate VPNs | Split-DNS names don't resolve in containers | Forward DNS to the macOS resolver through `sparrowedd` | M3 |
 | UDP port forwarding | Not supported cleanly by gvproxy's forwarder | Document as TCP-only in v1 | M3 |
-| Seccomp in Docker static builds | Default profile not active | Use Alpine's `docker` package for the engine | M2 |
+| Seccomp in Docker static builds | Default profile not active | Use Alpine's `docker` package for the engine | **Settled M2:** active. `docker info` shows `name=seccomp,profile=builtin`; containers run with `Seccomp: 2`; the static runc links libseccomp 2.6.0. |
+| `hello-world` from a stopped VM | Over 5 s | — | **Measured M2:** 1.15–1.37 s with the image cached (on-demand boot included). |
 | Ad-hoc signing | Install friction; no official Homebrew cask | `curl` installer plus a source-built tap formula; notarize later | Ongoing |
 | Custom domain for R2 | Small yearly cost | GitHub Releases as the primary channel | M5 |
 | Kernel CVE volume | Noisy scans, alert fatigue | Track `linux-lts` bumps plus reachability triage | Ongoing |

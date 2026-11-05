@@ -44,18 +44,17 @@ pub fn parse_size(s: &str) -> Result<u64, UnitError> {
     Ok(bytes.round() as u64)
 }
 
-/// Format bytes as the largest whole binary unit, e.g. `3GiB`, `768MiB`.
+/// Format bytes compactly: exact whole units when possible (`3GiB`,
+/// `768MiB`), otherwise one decimal of the largest unit (`663.5MiB`).
 pub fn format_size(bytes: u64) -> String {
-    for (unit, m) in [("TiB", TIB), ("GiB", GIB), ("MiB", MIB), ("KiB", KIB)] {
-        if bytes >= m && bytes % m == 0 {
-            return format!("{}{}", bytes / m, unit);
+    let units = [("TiB", TIB), ("GiB", GIB), ("MiB", MIB), ("KiB", KIB)];
+    for (unit, m) in units {
+        if bytes >= m {
+            if bytes % m == 0 {
+                return format!("{}{}", bytes / m, unit);
+            }
+            return format!("{:.1}{}", bytes as f64 / m as f64, unit);
         }
-    }
-    if bytes >= GIB {
-        return format!("{:.1}GiB", bytes as f64 / GIB as f64);
-    }
-    if bytes >= MIB {
-        return format!("{:.1}MiB", bytes as f64 / MIB as f64);
     }
     format!("{bytes}B")
 }
@@ -134,6 +133,8 @@ mod tests {
         assert!(parse_size("-1G").is_err());
         assert_eq!(format_size(3 * GIB), "3GiB");
         assert_eq!(format_size(768 * MIB), "768MiB");
+        assert_eq!(format_size(679_400 * KIB), "663.5MiB");
+        assert_eq!(format_size(512), "512B");
     }
 
     #[test]
