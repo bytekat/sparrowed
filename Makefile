@@ -98,6 +98,7 @@ install-dev: build host-tools
 
 test:
 	cargo test --workspace
+	cargo test -p sparrowed-update --features test-keys
 
 lint:
 	cargo fmt --all --check

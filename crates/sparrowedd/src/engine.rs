@@ -220,7 +220,21 @@ impl Engine {
         }
         self.set_state(EngineState::Starting);
         self.touch();
-        match self.boot().await {
+        let first = self.boot().await;
+        let result = match first {
+            Ok(r) => Ok(r),
+            Err(e) => {
+                // A freshly applied guest image that does not reach
+                // Docker-ready is rolled back and the previous one booted.
+                if self.updater.boot_failed(&format!("{e:#}")) {
+                    warn!(error = %format!("{e:#}"), "booting the previous guest image after rollback");
+                    self.boot().await
+                } else {
+                    Err(e)
+                }
+            }
+        };
+        match result {
             Ok(r) => {
                 if let Ok(mut v) = self.vm_fast.lock() {
                     *v = Some(r.vm.clone());
@@ -355,7 +369,6 @@ impl Engine {
                 if let Some(g) = gvproxy.lock().await.take() {
                     g.stop().await;
                 }
-                self.updater.boot_failed(&image, &format!("{e:#}"));
                 return Err(e);
             }
         };

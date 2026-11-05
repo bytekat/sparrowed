@@ -403,3 +403,80 @@ The agent now trims on every shutdown and the daemon trims hourly, so
 
 On the 8 GB M1, defaults resolve to 4 CPUs / 3 GiB / 15 min idle stop / 64 GiB
 sparse disk / zram 25 % (745 MB). Unit tests cover 4 GB, 16 GB and 64 GB hosts.
+
+## M5 — signed updates, A/B slots, automatic rollback
+
+**Gate:** guest upgrade A→B against a local manifest server signed with the
+test key; bad sha256, bad signature, expired manifest and downgrade rejected;
+a broken guest image rolls back automatically.
+
+### Unit tests (`cargo test -p sparrowed-update`): 20 passed
+
+There is a negative test for every rejection path:
+
+```
+manifest::tests::rejects_tampered_manifest ... ok           (bad signature: body changed)
+manifest::tests::rejects_signature_from_untrusted_key ... ok
+manifest::tests::rejects_when_no_keys_are_compiled_in ... ok (fail closed)
+manifest::tests::rejects_garbage_signature ... ok
+manifest::tests::rejects_expired_manifest ... ok
+manifest::tests::rejects_manifest_from_the_future ... ok
+manifest::tests::rejects_guest_downgrade ... ok
+manifest::tests::rejects_app_downgrade ... ok
+manifest::tests::rejects_wrong_channel ... ok
+manifest::tests::accepts_valid_newer_guest / up_to_date_is_not_an_error ... ok
+download::tests::only_https_is_allowed / file_urls_and_checksums / decompresses_zstd ... ok
+slots::tests::stage_then_boot_switches_slots / failed_boot_rolls_back_and_is_not_retried /
+  manual_rollback_swaps_slots / gc_keeps_current_previous_and_staged / missing_current_is_an_error ... ok
+```
+
+### End to end (`tests/e2e/update.sh`): 15 passed, 0 failed
+
+A local `python3 -m http.server` serves `channels/stable/manifest.json(.minisig)`
+and `guest/<ver>/*.zst`. The script generates a throwaway minisign key in
+`tests/keys/` (gitignored) and uses a `sparrowedd` built with `--features test-keys`:
+
+```
+update available: guest image 2026.11.2
+guest image 2026.11.2 staged (used at the next engine start); restart the engine to use it
+PASS: guest 2026.11.2 downloaded, verified, staged
+   guest reports: GUEST_VERSION=2026.11.2
+PASS: VM now runs guest 2026.11.2 (slot B)
+PASS: previous slot is 2026.11.1
+PASS: hello-world works on 2026.11.2
+PASS: bad sha256 rejected: sha256 mismatch for root.zst: expected 7abcc5f0…2c7c, got 3e0d4b1d…265c
+PASS: nothing installed from the corrupt download
+PASS: bad signature rejected: manifest signature is invalid: The signature verification failed
+PASS: expired manifest rejected: manifest expired at 2026-10-20T19:32:44Z; refusing a stale or frozen update channel
+PASS: downgrade rejected: refusing downgrade of guest image: offered 2026.11.0, installed 2026.11.2
+PASS: broken guest 2026.11.3 staged (valid signature + sha)
+   restart with broken image took 8s
+Rollback:    guest 2026.11.3 failed to start (VM stopped during boot: cannot mount root image (EROFS) from /dev/vda); rolled back to 2026.11.2
+PASS: engine running after rollback
+PASS: rolled back to 2026.11.2
+PASS: rollback reported in status
+PASS: current slot is 2026.11.2
+PASS: 2026.11.3 recorded as failed (never retried)
+```
+
+The full log is in `build/evidence/m5-update-e2e.log`. The broken image's
+initramfs printed `FATAL: cannot mount root image` and powered off. The daemon
+saw the VM stop, switched `current` back, booted the previous slot and reported
+the reason, all within one `sparrowed restart`.
+
+### Release tooling
+
+- `release/make-manifest.sh` builds the manifest (hashes computed from the published files).
+- `release/sign.sh` signs with minisign.
+- `release/upload-r2.sh` uploads artifacts first and manifests last.
+
+The e2e test uses the first two. Uploading needs R2 credentials and was not run.
+
+### Not done in M5
+
+- **Release public key:** `RELEASE_KEYS` is empty, so every manifest is
+  rejected until the maintainer generates the key in the GitHub `release`
+  environment and pastes the public half into `crates/sparrowed-update/src/keys.rs`.
+- **App self-update:** the app archive is downloaded, verified and unpacked
+  into `staging/app-<ver>/`, but the binaries are not swapped in yet. That
+  waits for the release archive layout in M6 (see the M6 notes).

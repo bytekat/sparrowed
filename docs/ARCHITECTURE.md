@@ -325,7 +325,7 @@ install.sh                         + install.sh.minisig
 
 1. Once a day (plus random jitter) and at launch, `sparrowedd` fetches the manifest and its signature for the configured channel.
 2. It rejects the manifest unless the signature verifies against a public key compiled into `sparrowedd`, `expires_at` is in the future, and every version is newer than the installed one.
-3. It downloads artifacts into `~/.sparrowed/staging/`, checks each sha256, and falls back to the mirror on failure.
+3. It downloads artifacts into `~/.sparrowed/staging/`, checks each sha256, and falls back to the mirror on failure (mirror URL = `<mirror><guest-|app-><version>/<file>`, the GitHub Releases layout). A version that once failed to boot is never staged again.
 4. **Guest update:** unpack into a new `images/<ver>/` slot. On the next VM start, `current` points at the new slot and `previous` at the old one. If Docker isn't ready within 30 seconds, `sparrowedd` rolls back automatically and reports it. The data disk is never touched.
 5. **App update:** binaries are replaced atomically by rename, re-signed ad-hoc with the entitlement, and `sparrowedd` restarts itself through launchd. The VM lives inside the sparrowedd process, so the swap waits until the engine is stopped (idle stop, sparrowed stop, or the user choosing "Restart to update"). It never interrupts running containers.
 6. `sparrowed rollback` switches to the previous guest slot by hand.
@@ -447,7 +447,8 @@ Each risk below has a fallback, and none blocks starting M0. Claude Code should 
 | Seccomp in Docker static builds | Default profile not active | Use Alpine's `docker` package for the engine | **Settled M2:** active. `docker info` shows `name=seccomp,profile=builtin`; containers run with `Seccomp: 2`; the static runc links libseccomp 2.6.0. |
 | `hello-world` from a stopped VM | Over 5 s | — | **Measured M2:** 1.15–1.37 s with the image cached (on-demand boot included). |
 | Ad-hoc signing | Install friction; no official Homebrew cask | `curl` installer plus a source-built tap formula; notarize later | Ongoing |
-| Custom domain for R2 | Small yearly cost | GitHub Releases as the primary channel | M5 |
+| Custom domain for R2 | Small yearly cost | GitHub Releases as the primary channel | **M5, provisional:** no domain yet, so the default `update.url` is GitHub Releases (`…/releases/latest/download`, where the manifest asset is named `manifest-<channel>.json` because asset names cannot contain `/`). Switch `DEFAULT_UPDATE_URL` to the R2 domain once it exists; the `channels/<channel>/manifest.json` layout is supported for it. |
+| Download client | A TLS stack and HTTP client in the daemon | — | **Decided M5:** shell out to `/usr/bin/curl` (`--proto =https`, system trust store); every artifact is checked against its sha256 anyway. `.zst` artifacts are decoded with the pure-Rust `ruzstd`. |
 | Kernel CVE volume | Noisy scans, alert fatigue | Track `linux-lts` bumps plus reachability triage | Ongoing |
 | Name and license | "Sparrowed" may clash; license unconfirmed | Rename before v1.0; Apache-2.0 suggested | Before M6 |
 

@@ -1,11 +1,31 @@
 [package]
 name = "sparrowed-update"
+description = "Signed update manifests, verified downloads and A/B guest image slots"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 
+[features]
+# Accept an extra public key from $SPARROWED_UPDATE_TEST_PUBKEY and plain-HTTP
+# URLs on 127.0.0.1. For the local end-to-end update tests only; release
+# builds never enable it.
+test-keys = []
+
 [dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+minisign-verify.workspace = true
+sha2.workspace = true
+hex.workspace = true
+semver.workspace = true
+jiff.workspace = true
+ruzstd = "0.9"
+
+[dev-dependencies]
+tempfile.workspace = true
 
 [lints]
 workspace = true

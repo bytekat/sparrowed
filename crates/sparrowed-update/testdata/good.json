@@ -1,0 +1,19 @@
+{
+  "schema": 1,
+  "channel": "stable",
+  "issued_at": "2026-11-05T00:00:00Z",
+  "expires_at": "2026-11-19T00:00:00Z",
+  "key_id": "test",
+  "app": { "version": "0.1.0", "min_macos": "14.0", "url": "https://example.invalid/app/0.1.0/sparrowed-0.1.0-darwin-arm64.tar.zst", "sha256": "0000000000000000000000000000000000000000000000000000000000000000", "size": 1 },
+  "guest": {
+    "version": "2026.11.2",
+    "min_app": "0.1.0",
+    "files": {
+      "Image": { "url": "https://example.invalid/guest/2026.11.2/Image.zst", "sha256": "0000000000000000000000000000000000000000000000000000000000000000", "size": 1 },
+      "initramfs": { "url": "https://example.invalid/guest/2026.11.2/initramfs.zst", "sha256": "0000000000000000000000000000000000000000000000000000000000000000", "size": 1 },
+      "root": { "url": "https://example.invalid/guest/2026.11.2/root.erofs.zst", "sha256": "0000000000000000000000000000000000000000000000000000000000000000", "size": 1 }
+    }
+  },
+  "security": { "advisories": [], "severity": null, "prompt_restart": false },
+  "mirrors": []
+}

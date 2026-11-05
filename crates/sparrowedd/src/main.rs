@@ -98,6 +98,7 @@ async fn run(paths: Paths, host: HostInfo, config: sparrowed_core::Config) -> Re
         }
     });
     tokio::spawn(engine::idle_watch(engine.clone()));
+    tokio::spawn(update::Updater::auto_loop(engine.clone()));
 
     let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     tokio::select! {

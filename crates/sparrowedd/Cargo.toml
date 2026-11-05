@@ -27,6 +27,10 @@ http-body-util.workspace = true
 jiff.workspace = true
 libc.workspace = true
 
+[features]
+# Trust $SPARROWED_UPDATE_TEST_PUBKEY and http://127.0.0.1 update URLs (e2e only).
+test-keys = ["sparrowed-update/test-keys"]
+
 [dev-dependencies]
 tempfile.workspace = true
 
