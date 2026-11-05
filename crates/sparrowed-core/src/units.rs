@@ -81,7 +81,9 @@ pub fn parse_duration(s: &str) -> Result<Duration, UnitError> {
         let (unit, next) = tail.split_at(unit_len);
         let secs = match unit {
             "ms" => {
-                total += Duration::from_millis(n);
+                total = total
+                    .checked_add(Duration::from_millis(n))
+                    .ok_or_else(err)?;
                 rest = next;
                 continue;
             }
@@ -91,7 +93,9 @@ pub fn parse_duration(s: &str) -> Result<Duration, UnitError> {
             "d" => n.checked_mul(86400).ok_or_else(err)?,
             _ => return Err(err()),
         };
-        total += Duration::from_secs(secs);
+        total = total
+            .checked_add(Duration::from_secs(secs))
+            .ok_or_else(err)?;
         rest = next;
     }
     Ok(total)
@@ -148,6 +152,10 @@ mod tests {
         assert!(parse_duration("15").is_err());
         assert!(parse_duration("m").is_err());
         assert!(parse_duration("").is_err());
+        assert!(
+            parse_duration("18446744073709551615s1s").is_err(),
+            "overflow is an error, not a panic"
+        );
         assert_eq!(format_duration(Duration::from_secs(5400)), "1h30m");
         assert_eq!(format_duration(Duration::ZERO), "0");
     }

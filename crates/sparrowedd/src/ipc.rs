@@ -67,7 +67,15 @@ pub async fn serve(
     shutdown: mpsc::Sender<()>,
 ) -> Result<()> {
     loop {
-        let (stream, _) = listener.accept().await?;
+        let stream = match listener.accept().await {
+            Ok((s, _)) => s,
+            Err(e) => {
+                // e.g. EMFILE under load: back off, never stop serving.
+                tracing::warn!(error = %e, "ipc accept failed");
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                continue;
+            }
+        };
         let engine = engine.clone();
         let shutdown = shutdown.clone();
         tokio::spawn(async move {
@@ -148,6 +156,16 @@ async fn route(
             patch_config(&engine, patch)
         }
         (Method::GET, "/v1/ports") => json(StatusCode::OK, &engine.ports()),
+        (Method::GET, "/v1/containers") => {
+            match engine.docker_get_quiet("/containers/json?all=1").await {
+                Ok(Some(body)) => Response::builder()
+                    .header("Content-Type", "application/json")
+                    .body(ApiBody::Full(Some(Bytes::from(body))))
+                    .unwrap_or_else(|_| Response::new(ApiBody::Full(None))),
+                Ok(None) => json(StatusCode::OK, &Vec::<serde_json::Value>::new()),
+                Err(e) => err(StatusCode::BAD_GATEWAY, format!("{e:#}")),
+            }
+        }
         (Method::GET, "/v1/logs") => logs(&engine, &req).await,
         (Method::GET, "/v1/update") => json(StatusCode::OK, &engine.updater.info(&engine.config())),
         (Method::POST, "/v1/update/check") => match engine.updater.check(&engine.config()).await {
@@ -156,7 +174,7 @@ async fn route(
         },
         (Method::POST, "/v1/update/apply") => match engine.updater.apply(&engine.config()).await {
             Ok(msg) => {
-                let msg = if engine.state() == EngineState::Running {
+                let msg = if engine.state() == EngineState::Running && msg.contains("guest image") {
                     format!("{msg}; restart the engine to use it (`sparrowed restart`)")
                 } else {
                     msg
@@ -207,10 +225,9 @@ fn patch_config(engine: &Engine, patch: ConfigPatch) -> Response<ApiBody> {
         Ok(f) => f,
         Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     };
-    let r = if patch.value.is_empty() {
-        file.unset(&patch.key)
-    } else {
-        file.set(&patch.key, &patch.value)
+    let r = match &patch.value {
+        None => file.unset(&patch.key),
+        Some(v) => file.set(&patch.key, v),
     };
     if let Err(e) = r {
         return err(StatusCode::BAD_REQUEST, e.to_string());

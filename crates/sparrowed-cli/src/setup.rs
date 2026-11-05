@@ -52,6 +52,80 @@ pub struct UninstallArgs {
     yes: bool,
 }
 
+/// Where Sparrowed.app lives: `$SPARROWED_APP_DIR` or `~/Applications`.
+fn app_dir() -> Result<PathBuf> {
+    match std::env::var_os("SPARROWED_APP_DIR").filter(|v| !v.is_empty()) {
+        Some(d) => Ok(PathBuf::from(d)),
+        None => Ok(home_dir()?.join("Applications")),
+    }
+}
+
+/// Entries `sparrowed` creates in its home; uninstall removes only these.
+const OWNED_ENTRIES: &[&str] = &[
+    "bin",
+    "run",
+    "images",
+    "logs",
+    "staging",
+    "vm",
+    "config.toml",
+    "config.toml.tmp",
+    "state.json",
+    "system-socket.previous",
+];
+
+/// Refuse to operate on a home that could be the user's own directory.
+fn check_root_is_safe(root: &Path) -> Result<()> {
+    if !root.is_absolute() {
+        bail!(
+            "SPARROWED_HOME must be an absolute path (got {})",
+            root.display()
+        );
+    }
+    let home = home_dir()?;
+    let canon = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    if canon == Path::new("/") || canon == home || home.starts_with(&canon) {
+        bail!(
+            "refusing to uninstall from {}: it is / or contains your home folder",
+            canon.display()
+        );
+    }
+    Ok(())
+}
+
+/// The SPARROWED_HOME a LaunchAgent plist was written for.
+fn plist_home(plist: &Path) -> Option<PathBuf> {
+    let text = std::fs::read_to_string(plist).ok()?;
+    let after = text.split("<key>SPARROWED_HOME</key>").nth(1)?;
+    let start = after.find("<string>")? + "<string>".len();
+    let end = after[start..].find("</string>")? + start;
+    Some(PathBuf::from(&after[start..end]))
+}
+
+/// Whether the `sparrowed` Docker context points at this home's socket.
+fn context_is_ours(docker: &Path, paths: &Paths) -> bool {
+    Command::new(docker)
+        .args([
+            "context",
+            "inspect",
+            DOCKER_CONTEXT,
+            "-f",
+            "{{.Endpoints.docker.Host}}",
+        ])
+        .output()
+        .map(|o| {
+            String::from_utf8_lossy(&o.stdout).trim()
+                == format!("unix://{}", paths.docker_socket().display())
+        })
+        .unwrap_or(false)
+}
+
+fn is_default_home(paths: &Paths) -> bool {
+    home_dir()
+        .map(|h| h.join(".sparrowed") == paths.root)
+        .unwrap_or(false)
+}
+
 fn launch_agent_plist() -> Result<PathBuf> {
     Ok(home_dir()?
         .join("Library/LaunchAgents")
@@ -148,6 +222,11 @@ fn plist_body(paths: &Paths, daemon: &Path) -> String {
 	</dict>
 	<key>ProcessType</key>
 	<string>Background</string>
+	<key>SoftResourceLimits</key>
+	<dict>
+		<key>NumberOfFiles</key>
+		<integer>10240</integer>
+	</dict>
 	<key>StandardErrorPath</key>
 	<string>{logs}/sparrowedd.stderr.log</string>
 </dict>
@@ -255,6 +334,12 @@ pub async fn setup(paths: &Paths, a: SetupArgs) -> Result<()> {
         } else {
             daemon_binary(paths)
         };
+        if let Some(other) = plist_home(&plist).filter(|h| h != &paths.root) {
+            bail!(
+                "a LaunchAgent for another sparrowed home ({}) is installed; uninstall that one first or use --no-launch-agent",
+                other.display()
+            );
+        }
         if let Some(dir) = plist.parent() {
             std::fs::create_dir_all(dir)?;
         }
@@ -304,6 +389,22 @@ pub async fn setup(paths: &Paths, a: SetupArgs) -> Result<()> {
 
     // 5. Optional /var/run/docker.sock (the only sudo in sparrowed).
     if a.system_socket {
+        if let Ok(prev) = std::fs::read_link("/var/run/docker.sock") {
+            if prev != sock {
+                println!(
+                    "/var/run/docker.sock currently points at {} (another Docker tool).",
+                    prev.display()
+                );
+                // Never implied by --yes: this changes another tool's setup.
+                if !confirm("Replace it with sparrowed's socket? (uninstall can restore it)")? {
+                    bail!("left /var/run/docker.sock unchanged");
+                }
+                std::fs::write(
+                    paths.root.join("system-socket.previous"),
+                    prev.to_string_lossy().as_bytes(),
+                )?;
+            }
+        }
         println!("Creating /var/run/docker.sock -> {} (sudo)", sock.display());
         let ok = Command::new("/usr/bin/sudo")
             .args(["/bin/ln", "-sfn"])
@@ -331,6 +432,8 @@ pub async fn setup(paths: &Paths, a: SetupArgs) -> Result<()> {
 }
 
 pub async fn uninstall(paths: &Paths, a: UninstallArgs) -> Result<()> {
+    check_root_is_safe(&paths.root)?;
+    println!("Uninstalling sparrowed from {}", paths.root.display());
     if !a.yes && !confirm("Remove sparrowed from this Mac?")? {
         bail!("aborted");
     }
@@ -347,34 +450,53 @@ pub async fn uninstall(paths: &Paths, a: UninstallArgs) -> Result<()> {
 
     // Stop the daemon (launchd first so it is not restarted).
     let plist = launch_agent_plist()?;
-    let _ = Command::new("/bin/launchctl")
-        .args(["bootout", &format!("gui/{}/{LAUNCHD_LABEL}", uid())])
-        .stderr(Stdio::null())
-        .status();
+    // Only touch the LaunchAgent if it belongs to this sparrowed home.
+    let had_agent = plist.exists() && plist_home(&plist).as_deref() == Some(paths.root.as_path());
+    if had_agent {
+        let _ = Command::new("/bin/launchctl")
+            .args(["bootout", &format!("gui/{}/{LAUNCHD_LABEL}", uid())])
+            .stderr(Stdio::null())
+            .status();
+    }
+    let pid = std::fs::read_to_string(paths.daemon_pid())
+        .ok()
+        .and_then(|p| p.trim().parse::<u32>().ok());
     if let Ok(c) = Client::connect(paths).await {
         let _ = c.post("/v1/shutdown", None, Duration::from_secs(60)).await;
-        for _ in 0..100 {
-            if !paths.daemon_socket().exists() {
+    }
+    // Wait for the process itself, not just its socket (it finishes stopping
+    // the VM and gvproxy after the socket is gone).
+    if let Some(pid) = pid {
+        for _ in 0..300 {
+            if !run_ok(Command::new("/bin/kill").args(["-0", &pid.to_string()])) {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
     }
-    let _ = std::fs::remove_file(&plist);
-    println!("✓ Stopped sparrowedd and removed the LaunchAgent");
+    if had_agent {
+        let _ = std::fs::remove_file(&plist);
+        println!("✓ Stopped sparrowedd and removed the LaunchAgent");
+    } else {
+        println!("✓ Stopped sparrowedd");
+    }
 
-    // Docker context: switch away first if it is current.
+    // Docker context: only if it points at this home; switch away first if
+    // it is current.
     let docker = docker_cli(paths);
+    let ours = context_is_ours(&docker, paths);
     let current = Command::new(&docker)
         .args(["context", "show"])
         .output()
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
         .unwrap_or_default();
-    if current == DOCKER_CONTEXT {
-        let _ = run_ok(Command::new(&docker).args(["context", "use", "default"]));
-    }
-    if run_ok(Command::new(&docker).args(["context", "rm", "-f", DOCKER_CONTEXT])) {
-        println!("✓ Removed Docker context `{DOCKER_CONTEXT}`");
+    if ours {
+        if current == DOCKER_CONTEXT {
+            let _ = run_ok(Command::new(&docker).args(["context", "use", "default"]));
+        }
+        if run_ok(Command::new(&docker).args(["context", "rm", "-f", DOCKER_CONTEXT])) {
+            println!("✓ Removed Docker context `{DOCKER_CONTEXT}`");
+        }
     }
 
     // Plugin symlinks we created (only if they point into ~/.sparrowed).
@@ -391,14 +513,24 @@ pub async fn uninstall(paths: &Paths, a: UninstallArgs) -> Result<()> {
     }
     if let Ok(t) = std::fs::read_link("/var/run/docker.sock") {
         if t.starts_with(&paths.root) {
-            println!("  /var/run/docker.sock points at sparrowed; remove it with: sudo rm /var/run/docker.sock");
+            match std::fs::read_to_string(paths.root.join("system-socket.previous")) {
+                Ok(prev) => println!(
+                    "  /var/run/docker.sock points at sparrowed; restore the previous link with: sudo ln -sfn {prev} /var/run/docker.sock"
+                ),
+                Err(_) => println!(
+                    "  /var/run/docker.sock points at sparrowed; remove it with: sudo rm /var/run/docker.sock"
+                ),
+            }
         }
     }
 
-    // Files.
+    // Files: only what sparrowed created; anything else is left alone.
     if paths.root.exists() {
-        for entry in std::fs::read_dir(&paths.root)? {
-            let p = entry?.path();
+        for name in OWNED_ENTRIES {
+            let p = paths.root.join(name);
+            if std::fs::symlink_metadata(&p).is_err() {
+                continue;
+            }
             if p == paths.vm_dir() && !delete_data {
                 for e in std::fs::read_dir(&p)? {
                     let q = e?.path();
@@ -409,6 +541,18 @@ pub async fn uninstall(paths: &Paths, a: UninstallArgs) -> Result<()> {
                 continue;
             }
             remove_any(&p)?;
+        }
+        let leftovers: Vec<_> = std::fs::read_dir(&paths.root)?
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n != "vm" || delete_data)
+            .collect();
+        if !leftovers.is_empty() {
+            println!(
+                "  Left files sparrowed did not create in {}: {}",
+                paths.root.display(),
+                leftovers.join(", ")
+            );
         }
         if delete_data {
             std::fs::remove_dir(&paths.root).ok();
@@ -421,8 +565,14 @@ pub async fn uninstall(paths: &Paths, a: UninstallArgs) -> Result<()> {
             );
         }
     }
-    if let Ok(home) = home_dir() {
-        let app = home.join("Applications/Sparrowed.app");
+    // The app bundle is global: remove it only for the default home or an
+    // explicitly given SPARROWED_APP_DIR.
+    let app_dir_set = std::env::var_os("SPARROWED_APP_DIR").is_some_and(|v| !v.is_empty());
+    let apps = app_dir()
+        .ok()
+        .filter(|_| app_dir_set || is_default_home(paths));
+    if let Some(apps) = apps {
+        let app = apps.join("Sparrowed.app");
         if app.exists() {
             remove_any(&app)?;
             println!("✓ Removed {}", app.display());
@@ -604,6 +754,28 @@ pub async fn doctor(paths: &Paths) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn refuses_dangerous_roots() {
+        let home = home_dir().unwrap();
+        assert!(check_root_is_safe(Path::new("/")).is_err());
+        assert!(check_root_is_safe(&home).is_err());
+        assert!(check_root_is_safe(home.parent().unwrap()).is_err());
+        assert!(check_root_is_safe(Path::new("relative/dir")).is_err());
+        assert!(check_root_is_safe(&home.join(".sparrowed")).is_ok());
+    }
+
+    #[test]
+    fn reads_home_from_plist() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = tmp.path().join("x.plist");
+        let paths = Paths::new("/Users/x/.sparrowed");
+        std::fs::write(&p, plist_body(&paths, Path::new("/bin/true"))).unwrap();
+        assert_eq!(
+            plist_home(&p).unwrap(),
+            PathBuf::from("/Users/x/.sparrowed")
+        );
+    }
 
     #[test]
     fn plist_is_well_formed() {

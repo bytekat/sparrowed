@@ -28,6 +28,20 @@ struct Shared {
     events: broadcast::Sender<Event>,
     /// container id -> its published ports (for resync on reconnect)
     ports: Mutex<BTreeMap<String, Vec<control::PortEvent>>>,
+    /// container id -> eth0 splice tasks for loopback-bound ports
+    splices: Mutex<BTreeMap<String, Vec<tokio::task::JoinHandle<()>>>>,
+}
+
+/// The guest's address on gvproxy's network (DHCP static lease / fallback).
+const GUEST_IP: &str = "192.168.127.2";
+
+fn snapshot(shared: &Shared) -> Event {
+    let ports: Vec<control::PortEvent> = shared
+        .ports
+        .lock()
+        .map(|p| p.values().flatten().cloned().collect())
+        .unwrap_or_default();
+    Event::PortSnapshot { ports }
 }
 
 pub fn run() -> Result<()> {
@@ -38,7 +52,16 @@ pub fn run() -> Result<()> {
                 .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
         )
         .init();
-    let rt = tokio::runtime::Builder::new_current_thread()
+    // Panics land in the kernel log, which the host keeps in console.log
+    // (the agent's own log is on tmpfs and is lost when the VM stops).
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        kmsg_level(3, &format!("sparrowed-agent: PANIC: {info}"));
+        default_hook(info);
+    }));
+    // Two workers: one blocking syscall can never stall both vsock listeners.
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
         .enable_all()
         .build()
         .context("building tokio runtime")?;
@@ -57,11 +80,12 @@ async fn async_main() -> Result<()> {
     );
 
     let (docker_tx, _) = watch::channel(None);
-    let (events, _) = broadcast::channel(256);
+    let (events, _) = broadcast::channel(1024);
     let shared = Arc::new(Shared {
         docker: docker_tx,
         events,
         ports: Mutex::new(BTreeMap::new()),
+        splices: Mutex::new(BTreeMap::new()),
     });
 
     tokio::spawn(docker_watch(shared.clone()));
@@ -130,20 +154,25 @@ async fn control_conn(stream: VsockStream, shared: Arc<Shared>) {
     });
 
     let ev_tx = out_tx.clone();
+    let fwd_shared = shared.clone();
     let forward = tokio::spawn(async move {
         loop {
-            match events.recv().await {
-                Ok(ev) => {
-                    if ev_tx
-                        .send(GuestMessage::Event(EventEnvelope { event: ev }))
-                        .await
-                        .is_err()
-                    {
-                        break;
-                    }
+            let ev = match events.recv().await {
+                Ok(ev) => ev,
+                Err(broadcast::error::RecvError::Lagged(n)) => {
+                    // Incremental events were lost: send the full state so
+                    // the host can reconcile.
+                    warn!(n, "control events lagged; sending a port snapshot");
+                    snapshot(&fwd_shared)
                 }
-                Err(broadcast::error::RecvError::Lagged(n)) => warn!(n, "control events lagged"),
                 Err(broadcast::error::RecvError::Closed) => break,
+            };
+            if ev_tx
+                .send(GuestMessage::Event(EventEnvelope { event: ev }))
+                .await
+                .is_err()
+            {
+                break;
             }
         }
     });
@@ -214,18 +243,13 @@ async fn resync(shared: &Shared, out: &mpsc::Sender<GuestMessage>) {
             }))
             .await;
     }
-    let ports: Vec<control::PortEvent> = shared
-        .ports
-        .lock()
-        .map(|p| p.values().flatten().cloned().collect())
-        .unwrap_or_default();
-    for p in ports {
-        let _ = out
-            .send(GuestMessage::Event(EventEnvelope {
-                event: Event::Port(p),
-            }))
-            .await;
-    }
+    // Authoritative: the host removes forwards for ports not listed here
+    // (e.g. containers that died while the control channel was down).
+    let _ = out
+        .send(GuestMessage::Event(EventEnvelope {
+            event: snapshot(shared),
+        }))
+        .await;
 }
 
 async fn handle(call: Call, shared: &Shared) -> Result<Reply> {
@@ -316,7 +340,8 @@ async fn stats() -> Stats {
     sysinfo::parse_meminfo(&read_trim("/proc/meminfo"), &mut s);
     s.load1 = sysinfo::parse_loadavg(&read_trim("/proc/loadavg"));
     s.uptime_ms = uptime_ms();
-    if let Ok(v) = nix::sys::statvfs::statvfs(DATA_MOUNT) {
+    let vfs = tokio::task::spawn_blocking(|| nix::sys::statvfs::statvfs(DATA_MOUNT)).await;
+    if let Ok(Ok(v)) = vfs {
         let frsize = v.fragment_size();
         s.data_disk_total_bytes = v.blocks() * frsize;
         s.data_disk_used_bytes = v.blocks().saturating_sub(v.blocks_free()) * frsize;
@@ -332,9 +357,13 @@ async fn stats() -> Stats {
 /// Write a notice-level line to the kernel log (shown on the console when the
 /// guest boots without `quiet`, e.g. in the QEMU smoke test).
 fn kmsg(msg: &str) {
+    kmsg_level(5, msg);
+}
+
+fn kmsg_level(level: u8, msg: &str) {
     use std::io::Write;
     if let Ok(mut f) = std::fs::OpenOptions::new().write(true).open("/dev/kmsg") {
-        let _ = writeln!(f, "<5>{msg}");
+        let _ = writeln!(f, "<{level}>{msg}");
     }
 }
 
@@ -460,7 +489,7 @@ async fn container_started(shared: &Shared, id: &str) {
     let Ok((200, body)) = docker_get(&format!("/containers/{id}/json")).await else {
         return;
     };
-    let ports = match docker::published_ports(&body) {
+    let (ports, splices) = match docker::published_ports_with_splices(&body, GUEST_IP) {
         Ok(p) => p,
         Err(e) => {
             warn!(error = %e, "cannot parse container inspect");
@@ -476,10 +505,43 @@ async fn container_started(shared: &Shared, id: &str) {
         }
         map.insert(id.to_string(), ports.clone());
     }
+    let tasks: Vec<_> = splices.into_iter().map(spawn_splice).collect();
+    if !tasks.is_empty() {
+        if let Ok(mut s) = shared.splices.lock() {
+            s.insert(id.to_string(), tasks);
+        }
+    }
     for p in ports {
         info!(port = p.port, proto = %p.proto, container = %p.container_name, "port published");
         let _ = shared.events.send(Event::Port(p));
+        tokio::task::yield_now().await;
     }
+}
+
+/// Forward `GUEST_IP:host_port` to the container for bindings Docker's DNAT
+/// only applies to locally (e.g. `-p 127.0.0.1:5432:5432`).
+fn spawn_splice(s: docker::Splice) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let listener = match tokio::net::TcpListener::bind((GUEST_IP, s.host_port)).await {
+            Ok(l) => l,
+            Err(e) => {
+                warn!(port = s.host_port, error = %e, "cannot splice loopback-bound port");
+                return;
+            }
+        };
+        info!(port = s.host_port, target = %format!("{}:{}", s.container_ip, s.container_port), "splicing loopback-bound port");
+        loop {
+            let Ok((mut inbound, _)) = listener.accept().await else {
+                continue;
+            };
+            let target = format!("{}:{}", s.container_ip, s.container_port);
+            tokio::spawn(async move {
+                if let Ok(mut out) = tokio::net::TcpStream::connect(&target).await {
+                    let _ = tokio::io::copy_bidirectional(&mut inbound, &mut out).await;
+                }
+            });
+        }
+    })
 }
 
 async fn image_pulled(shared: &Shared, image: &str) {
@@ -499,6 +561,11 @@ async fn image_pulled(shared: &Shared, image: &str) {
 }
 
 fn container_stopped(shared: &Shared, id: &str) {
+    if let Some(tasks) = shared.splices.lock().ok().and_then(|mut s| s.remove(id)) {
+        for t in tasks {
+            t.abort();
+        }
+    }
     let removed = shared
         .ports
         .lock()

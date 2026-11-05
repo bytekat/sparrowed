@@ -58,19 +58,33 @@ mount -t overlay overlay -o lowerdir=/lower,upperdir=/upper/data,workdir=/upper/
 data_dev=$(cmdline_arg sparrowed.data || echo /dev/vdb)
 if wait_for_block "$data_dev"; then
 	mkdir -p /newroot/mnt/data
-	if ! mount -t ext4 -o noatime "$data_dev" /newroot/mnt/data 2>/dev/null; then
+	# e2fsprogs live in the root image; run them chrooted with /dev and /proc.
+	mount --bind /dev /newroot/dev
+	mount --bind /proc /newroot/proc
+	fstype=$(blkid "$data_dev" 2>/dev/null | sed -n 's/.*TYPE="\([^"]*\)".*/\1/p')
+	if [ "$fstype" = ext4 ]; then
+		# Replay/repair after an unclean stop (power loss, forced stop).
+		chroot /newroot /sbin/e2fsck -p "$data_dev" >/dev/null 2>&1
+		rc=$?
+		if [ $rc -ge 4 ]; then
+			fail "the data disk has filesystem errors e2fsck -p could not repair (exit $rc); your data is untouched. Run 'sparrowed doctor' for recovery steps."
+		fi
+		[ $rc -ne 0 ] && log "e2fsck repaired the data disk (exit $rc)"
+		err=$(mount -t ext4 -o noatime "$data_dev" /newroot/mnt/data 2>&1) ||
+			fail "cannot mount the data disk: $err"
+	else
 		nonzero=$(dd if="$data_dev" bs=1048576 count=4 2>/dev/null | tr -d '\000' | head -c 1 | wc -c)
 		if [ "$nonzero" -ne 0 ]; then
-			fail "data disk $data_dev is not ext4 and not blank; refusing to format it (use 'sparrowed reset')"
+			fail "data disk $data_dev is not ext4 (${fstype:-unknown}) and not blank; refusing to format it"
 		fi
 		log "formatting blank data disk $data_dev"
-		mount --bind /dev /newroot/dev
 		chroot /newroot /sbin/mkfs.ext4 -q -F -L sparrowed-data -m 0 \
 			-E lazy_itable_init=1,lazy_journal_init=1,nodiscard "$data_dev" ||
 			fail "mkfs.ext4 on $data_dev failed"
-		umount /newroot/dev
 		mount -t ext4 -o noatime "$data_dev" /newroot/mnt/data || fail "cannot mount data disk after formatting"
 	fi
+	umount /newroot/proc
+	umount /newroot/dev
 	for d in docker containerd sparrowed; do
 		mkdir -p "/newroot/mnt/data/$d" "/newroot/var/lib/$d"
 		mount --bind "/newroot/mnt/data/$d" "/newroot/var/lib/$d"

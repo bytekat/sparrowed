@@ -13,7 +13,15 @@ urldecode() {
 	printf '%b' "$(echo "$1" | sed 's/%\([0-9A-Fa-f][0-9A-Fa-f]\)/\\x\1/g')"
 }
 
+grow_data() {
+	# vm.disk_max was raised: the sparse disk grew; grow ext4 online.
+	dev=$(awk '$2 == "/mnt/data" {print $1; exit}' /proc/mounts)
+	[ -n "$dev" ] && command -v resize2fs >/dev/null || return 0
+	resize2fs "$dev" >/dev/null 2>&1 || ewarn "could not grow the data filesystem"
+}
+
 start() {
+	grow_data
 	shares=
 	rosetta=
 	for kv in $(cat /proc/cmdline); do

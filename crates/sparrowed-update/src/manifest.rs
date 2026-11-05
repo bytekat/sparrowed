@@ -171,6 +171,7 @@ pub fn verify_manifest(
         }
         if v > app_installed {
             check_hex(&app.sha256, "app")?;
+            check_size(app.size, "app")?;
             offer.app = Some(app.clone());
         }
     }
@@ -210,11 +211,25 @@ pub fn verify_manifest(
                     UpdateError::Malformed(format!("guest.files has no {name:?}"))
                 })?;
                 check_hex(&a.sha256, name)?;
+                check_size(a.size, name)?;
             }
             offer.guest = Some(g.clone());
         }
     }
     Ok((m, offer))
+}
+
+/// Signed artifact sizes cap downloads (a compromised mirror cannot fill
+/// the disk before the sha256 check rejects the file).
+pub const MAX_ARTIFACT: u64 = 2 << 30;
+
+fn check_size(size: u64, what: &str) -> Result<(), UpdateError> {
+    if size == 0 || size > MAX_ARTIFACT {
+        return Err(UpdateError::Malformed(format!(
+            "{what}: size {size} must be between 1 byte and {MAX_ARTIFACT}"
+        )));
+    }
+    Ok(())
 }
 
 fn check_hex(s: &str, what: &str) -> Result<(), UpdateError> {

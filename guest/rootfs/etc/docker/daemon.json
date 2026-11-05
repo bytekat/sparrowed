@@ -6,5 +6,6 @@
   "userland-proxy": false,
   "features": { "buildkit": true, "containerd-snapshotter": true },
   "builder": { "gc": { "enabled": true, "defaultReservedSpace": "10GB" } },
+  "shutdown-timeout": 15,
   "live-restore": false
 }

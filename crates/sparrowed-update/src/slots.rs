@@ -30,6 +30,10 @@ pub struct SlotState {
     /// Versions that failed to boot and must not be retried.
     #[serde(default)]
     pub failed: Vec<String>,
+    /// Versions the user rolled back from; not offered again (only a newer
+    /// release replaces them).
+    #[serde(default)]
+    pub skipped: Vec<String>,
     /// Human-readable note about the last automatic rollback.
     #[serde(default)]
     pub last_rollback: Option<String>,
@@ -131,6 +135,18 @@ impl Slots {
                 "guest {version} failed to boot before; not staging it again"
             )));
         }
+        if st.skipped.iter().any(|f| f == version) {
+            return Err(UpdateError::Slot(format!(
+                "guest {version} was rolled back by the user; waiting for a newer release"
+            )));
+        }
+        if let Some(staged) = &st.staged {
+            if crate::manifest::parse_version(version)? < crate::manifest::parse_version(staged)? {
+                return Err(UpdateError::Slot(format!(
+                    "refusing to replace staged guest {staged} with older {version}"
+                )));
+            }
+        }
         let dest = self.slot_dir(version);
         if Some(version) == self.current().as_deref() {
             return Err(UpdateError::Slot(format!(
@@ -219,11 +235,22 @@ impl Slots {
         let mut st = self.state();
         st.staged = None;
         st.pending = None;
+        if let Some(c) = &cur {
+            if !st.skipped.contains(c) {
+                st.skipped.push(c.clone());
+            }
+        }
         self.save(&st)?;
         Ok(match cur {
             Some(c) => format!("switched guest image {c} -> {prev}; restart the engine to use it"),
             None => format!("switched to guest image {prev}"),
         })
+    }
+
+    /// Versions that must not be offered: failed to boot or rolled back.
+    pub fn blocked(&self) -> Vec<String> {
+        let st = self.state();
+        st.failed.into_iter().chain(st.skipped).collect()
     }
 
     pub fn take_rollback_notice(&self) -> Option<String> {
@@ -330,6 +357,22 @@ mod tests {
         assert!(msg.contains("2026.11.2 -> 2026.11.1"), "{msg}");
         assert_eq!(s.current().as_deref(), Some("2026.11.1"));
         assert_eq!(s.previous().as_deref(), Some("2026.11.2"));
+        assert!(s.blocked().contains(&"2026.11.2".to_string()));
+        let again = s.stage("2026.11.2", &make_slot(tmp.path(), "2026.11.2b"), false);
+        assert!(
+            again.is_err(),
+            "rolled-back version is not re-staged by auto update"
+        );
+    }
+
+    #[test]
+    fn older_offer_cannot_replace_a_staged_update() {
+        let (tmp, s) = setup();
+        s.stage("2026.11.5", &make_slot(tmp.path(), "2026.11.5"), true)
+            .unwrap();
+        let r = s.stage("2026.11.4", &make_slot(tmp.path(), "2026.11.4"), false);
+        assert!(r.is_err());
+        assert_eq!(s.state().staged.as_deref(), Some("2026.11.5"));
     }
 
     #[test]

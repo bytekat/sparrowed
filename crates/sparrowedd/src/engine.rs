@@ -25,7 +25,26 @@ use crate::gvproxy::{self, Gvproxy};
 use crate::images;
 
 const BOOT_TIMEOUT: Duration = Duration::from_secs(30);
-const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(20);
+/// fstrim (≤10 s) + dockerd stopping containers (TERM/20/KILL/5) + margin.
+const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(45);
+
+/// A boot failure caused by the guest image itself (as opposed to the host:
+/// gvproxy, disk space, VM configuration). Only these roll a freshly applied
+/// guest image back.
+#[derive(Debug)]
+pub struct ImageFault(pub String);
+
+impl std::fmt::Display for ImageFault {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for ImageFault {}
+
+fn image_fault(e: impl std::fmt::Display) -> anyhow::Error {
+    anyhow::Error::new(ImageFault(e.to_string()))
+}
 const CLOCK_TICK: Duration = Duration::from_secs(5);
 const CLOCK_RESYNC: Duration = Duration::from_secs(60);
 const TRIM_INTERVAL: Duration = Duration::from_secs(3600);
@@ -68,16 +87,24 @@ pub struct Engine {
     info: StdMutex<Info>,
     api_conns: AtomicU32,
     last_activity: StdMutex<Instant>,
+    /// Activity clocks of open proxy connections (see `ConnGuard`).
+    conns: StdMutex<Vec<std::sync::Weak<std::sync::atomic::AtomicU64>>>,
+    epoch: Instant,
     /// Pre-start hook for guest updates (A/B slot switch, rollback).
     pub updater: crate::update::Updater,
 }
 
-/// Decrements the API connection count when dropped.
-pub struct ConnGuard(Arc<Engine>);
+/// One proxied Docker API connection. `activity` holds the last time (ms
+/// since daemon start) bytes moved in either direction.
+pub struct ConnGuard {
+    engine: Arc<Engine>,
+    pub activity: Arc<std::sync::atomic::AtomicU64>,
+}
+
 impl Drop for ConnGuard {
     fn drop(&mut self) {
-        self.0.api_conns.fetch_sub(1, Ordering::Relaxed);
-        self.0.touch();
+        self.engine.api_conns.fetch_sub(1, Ordering::Relaxed);
+        self.engine.touch();
     }
 }
 
@@ -95,6 +122,8 @@ impl Engine {
             info: StdMutex::new(Info::default()),
             api_conns: AtomicU32::new(0),
             last_activity: StdMutex::new(Instant::now()),
+            conns: StdMutex::new(Vec::new()),
+            epoch: Instant::now(),
             updater,
         })
     }
@@ -137,16 +166,64 @@ impl Engine {
     }
 
     pub fn idle_for(&self) -> Duration {
-        self.last_activity
+        let mut last = self
+            .last_activity
             .lock()
-            .map(|t| t.elapsed())
-            .unwrap_or_default()
+            .map(|t| *t)
+            .unwrap_or_else(|_| Instant::now());
+        if let Some(io) = self.last_connection_io() {
+            last = last.max(io);
+        }
+        last.elapsed()
     }
 
     pub fn conn_guard(self: &Arc<Self>) -> ConnGuard {
         self.api_conns.fetch_add(1, Ordering::Relaxed);
         self.touch();
-        ConnGuard(self.clone())
+        let activity = Arc::new(std::sync::atomic::AtomicU64::new(self.now_ms()));
+        if let Ok(mut c) = self.conns.lock() {
+            c.retain(|w| w.strong_count() > 0);
+            c.push(Arc::downgrade(&activity));
+        }
+        ConnGuard {
+            engine: self.clone(),
+            activity,
+        }
+    }
+
+    /// Milliseconds since the daemon started (the connections' clock).
+    pub fn now_ms(&self) -> u64 {
+        self.epoch.elapsed().as_millis() as u64
+    }
+
+    /// Open connections that moved data within `window`. A connection that
+    /// stays open but silent (a finished client's BuildKit session, a quiet
+    /// `docker events`) does not keep the VM from idle-stopping.
+    pub fn active_connections(&self, window: Duration) -> u32 {
+        let now = self.now_ms();
+        let win = window.as_millis() as u64;
+        self.conns
+            .lock()
+            .map(|c| {
+                c.iter()
+                    .filter_map(|w| w.upgrade())
+                    .filter(|a| now.saturating_sub(a.load(Ordering::Relaxed)) < win)
+                    .count() as u32
+            })
+            .unwrap_or(0)
+    }
+
+    /// Latest data movement on any open connection, as an `Instant`.
+    fn last_connection_io(&self) -> Option<Instant> {
+        let newest = self
+            .conns
+            .lock()
+            .ok()?
+            .iter()
+            .filter_map(|w| w.upgrade())
+            .map(|a| a.load(Ordering::Relaxed))
+            .max()?;
+        Some(self.epoch + Duration::from_millis(newest))
     }
 
     pub fn api_connections(&self) -> u32 {
@@ -204,6 +281,30 @@ impl Engine {
             .ok_or_else(|| anyhow!("engine stopped while starting"))
     }
 
+    /// GET a Docker API path for the menu-bar app without counting as user
+    /// activity (so polling never keeps the VM from idle-stopping) and
+    /// without booting a stopped VM. Returns `None` when the engine is off.
+    pub async fn docker_get_quiet(&self, path: &str) -> Result<Option<Vec<u8>>> {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let Some(vm) = self.vm() else {
+            return Ok(None);
+        };
+        let fd =
+            tokio::task::spawn_blocking(move || vm.connect(DOCKER_PORT, Duration::from_secs(3)))
+                .await??;
+        let mut s = fd_to_stream(fd)?;
+        let req = format!("GET {path} HTTP/1.0\r\nHost: docker\r\nUser-Agent: sparrowedd\r\n\r\n");
+        s.write_all(req.as_bytes()).await?;
+        let mut raw = Vec::new();
+        tokio::time::timeout(Duration::from_secs(5), s.read_to_end(&mut raw))
+            .await
+            .context("docker API timeout")??;
+        let Some(end) = raw.windows(4).position(|w| w == b"\r\n\r\n") else {
+            bail!("bad response from dockerd");
+        };
+        Ok(Some(raw[end + 4..].to_vec()))
+    }
+
     /// Open a new Docker API stream into the guest.
     pub async fn docker_stream(self: &Arc<Self>) -> Result<UnixStream> {
         let vm = self.ensure_running().await?;
@@ -226,7 +327,10 @@ impl Engine {
             Err(e) => {
                 // A freshly applied guest image that does not reach
                 // Docker-ready is rolled back and the previous one booted.
-                if self.updater.boot_failed(&format!("{e:#}")) {
+                // Host-side failures leave the new image pending so it is
+                // tried again on the next start.
+                let image_problem = e.downcast_ref::<ImageFault>().is_some();
+                if image_problem && self.updater.boot_failed(&format!("{e:#}")) {
                     warn!(error = %format!("{e:#}"), "booting the previous guest image after rollback");
                     self.boot().await
                 } else {
@@ -280,7 +384,10 @@ impl Engine {
         let t0 = Instant::now();
         let cfg = self.config();
         self.paths.ensure()?;
-        let image = self.updater.prepare_boot()?;
+        let image = self
+            .updater
+            .prepare_boot()
+            .map_err(|e| image_fault(format!("{e:#}")))?;
         let data = images::ensure_data_disk(&self.paths, cfg.vm.disk_max_bytes)?;
 
         let gv_bin = self.paths.bin_dir().join("gvproxy");
@@ -339,7 +446,13 @@ impl Engine {
                 if let Some(g) = gvproxy {
                     g.stop().await;
                 }
-                return Err(e.into());
+                return Err(match e {
+                    // The framework could not start this kernel/initramfs.
+                    sparrowed_vm::VmError::Start(_)
+                    | sparrowed_vm::VmError::MissingFile(_)
+                    | sparrowed_vm::VmError::Timeout(_) => image_fault(e),
+                    other => other.into(),
+                });
             }
         };
         let vm_started_ms = t0.elapsed().as_millis();
@@ -365,6 +478,7 @@ impl Engine {
         let (control, events, docker_version) = match ready {
             Ok(r) => r,
             Err(e) => {
+                let e = image_fault(format!("{e:#}"));
                 let _ = vm.force_stop(Duration::from_secs(10));
                 if let Some(g) = gvproxy.lock().await.take() {
                     g.stop().await;
@@ -540,19 +654,68 @@ impl Engine {
         self.set_state(EngineState::Stopped);
     }
 
+    /// Make the forwards match the agent's full list of published ports.
+    async fn reconcile_ports(&self, gv: &Mutex<Option<Gvproxy>>, ports: Vec<PortEvent>) {
+        let stale: Vec<ForwardedPort> = self.with_info(|i| {
+            i.ports
+                .iter()
+                .filter(|p| {
+                    !ports.iter().any(|n| {
+                        n.port == p.port && n.proto == p.proto && n.container_id == p.container_id
+                    })
+                })
+                .cloned()
+                .collect()
+        });
+        for p in stale {
+            self.handle_port(
+                gv,
+                PortEvent {
+                    action: PortAction::Remove,
+                    proto: p.proto,
+                    port: p.port,
+                    requested_host_ip: String::new(),
+                    container_id: p.container_id,
+                    container_name: p.container_name,
+                },
+            )
+            .await;
+        }
+        for p in ports {
+            self.handle_port(gv, p).await;
+        }
+    }
+
     async fn handle_port(&self, gv: &Mutex<Option<Gvproxy>>, ev: PortEvent) {
         let lan = self.config().network.expose_to_lan;
         let host_ip = if lan { "0.0.0.0" } else { "127.0.0.1" };
         let local = format!("{host_ip}:{}", ev.port);
         match ev.action {
             PortAction::Add => {
-                let exists = self.with_info(|i| {
+                // Same port already forwarded: keep it if it is the same
+                // container, otherwise the old owner is gone; replace it.
+                let existing = self.with_info(|i| {
                     i.ports
                         .iter()
-                        .any(|p| p.port == ev.port && p.proto == ev.proto)
+                        .find(|p| p.port == ev.port && p.proto == ev.proto)
+                        .cloned()
                 });
-                if exists {
-                    return;
+                if let Some(old) = existing {
+                    if old.container_id == ev.container_id {
+                        return;
+                    }
+                    Box::pin(self.handle_port(
+                        gv,
+                        PortEvent {
+                            action: PortAction::Remove,
+                            proto: old.proto,
+                            port: old.port,
+                            requested_host_ip: String::new(),
+                            container_id: old.container_id,
+                            container_name: old.container_name,
+                        },
+                    ))
+                    .await;
                 }
                 let result = match gv.lock().await.as_ref() {
                     Some(g) => {
@@ -709,6 +872,7 @@ async fn event_loop(
         tokio::select! {
             ev = events.recv() => match ev {
                 Some(Event::Port(p)) => engine.handle_port(&gvproxy, p).await,
+                Some(Event::PortSnapshot { ports }) => engine.reconcile_ports(&gvproxy, ports).await,
                 Some(Event::Ready { docker_version, .. }) => {
                     engine.with_info(|i| i.docker_version = Some(docker_version));
                 }
@@ -745,6 +909,7 @@ async fn event_loop(
                             if let Ok(mut g) = control.lock() {
                                 *g = c;
                             }
+                            info!("reconnected to the guest agent");
                             events = e;
                         }
                         Err(e) => {
@@ -834,6 +999,26 @@ async fn clock_and_stats(engine: Arc<Engine>, control: Arc<StdMutex<ControlClien
 pub async fn idle_watch(engine: Arc<Engine>) {
     loop {
         tokio::time::sleep(Duration::from_secs(5)).await;
+        // A downloaded app update installs only while the engine is stopped,
+        // so it never interrupts running containers.
+        if engine.state() == EngineState::Stopped && engine.updater.staged_app().is_some() {
+            match engine.updater.install_staged_app() {
+                Ok(Some(v)) => {
+                    info!(version = %v, "exiting so launchd starts the updated sparrowedd");
+                    for p in [
+                        engine.paths.docker_socket(),
+                        engine.paths.daemon_socket(),
+                        engine.paths.daemon_pid(),
+                    ] {
+                        let _ = std::fs::remove_file(p);
+                    }
+                    // Non-zero exit: the LaunchAgent's KeepAlive restarts us.
+                    std::process::exit(75);
+                }
+                Ok(None) => {}
+                Err(e) => warn!(error = %format!("{e:#}"), "installing the app update failed"),
+            }
+        }
         let limit = engine.config().vm.idle_stop;
         if limit.is_zero() || engine.state() != EngineState::Running {
             continue;
@@ -841,7 +1026,7 @@ pub async fn idle_watch(engine: Arc<Engine>) {
         let running = engine
             .with_info(|i| i.stats.as_ref().map(|s| s.running_containers))
             .unwrap_or(1);
-        if running == 0 && engine.api_connections() == 0 && engine.idle_for() >= limit {
+        if running == 0 && engine.active_connections(limit) == 0 && engine.idle_for() >= limit {
             info!(idle_s = engine.idle_for().as_secs(), "idle stop");
             if let Err(e) = engine.stop().await {
                 warn!(error = %e, "idle stop failed");

@@ -102,6 +102,8 @@ mod console;
 #[cfg(target_os = "macos")]
 mod imp;
 #[cfg(target_os = "macos")]
+pub mod limits;
+#[cfg(target_os = "macos")]
 pub mod net;
 #[cfg(target_os = "macos")]
 pub use imp::Vm;

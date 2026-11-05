@@ -115,6 +115,10 @@ pub enum Event {
     },
     /// A container published (or stopped publishing) a port.
     Port(PortEvent),
+    /// The complete set of published ports right now. Sent after `hello` and
+    /// whenever incremental events may have been lost; the host reconciles
+    /// its forwards against it (adds missing, removes stale).
+    PortSnapshot { ports: Vec<PortEvent> },
     /// The agent lost contact with dockerd.
     DockerDown { reason: String },
     /// An image for another architecture (e.g. linux/amd64) was pulled; it

@@ -69,7 +69,12 @@ impl ControlClient {
                         }
                     }
                     Err(e) => {
-                        warn!(error = %e, "bad message from agent; closing control channel");
+                        let shown: String = String::from_utf8_lossy(&line)
+                            .chars()
+                            .take(160)
+                            .map(|c| if c.is_control() { '.' } else { c })
+                            .collect();
+                        warn!(error = %e, bytes = line.len(), line = %shown, "bad message from agent; closing control channel");
                         break;
                     }
                 }

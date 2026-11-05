@@ -37,6 +37,10 @@ fn main() -> Result<()> {
     } else {
         logging::init(&config.log_level, Target::File(&paths.daemon_log()))?;
     }
+    match sparrowed_vm::limits::raise_nofile(10240) {
+        Ok(n) => tracing::debug!(nofile = n, "open file limit"),
+        Err(e) => tracing::warn!(error = %e, "could not raise the open file limit"),
+    }
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .max_blocking_threads(16)

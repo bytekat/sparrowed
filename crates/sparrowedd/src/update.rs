@@ -35,6 +35,8 @@ pub struct Updater {
     paths: Paths,
     slots: Slots,
     state: Mutex<State>,
+    /// Serializes downloads/staging (auto loop vs. `sparrowed update`).
+    apply_lock: tokio::sync::Mutex<()>,
 }
 
 /// URL of the channel manifest. GitHub Releases cannot hold `/` in asset
@@ -68,6 +70,7 @@ impl Updater {
             paths,
             slots,
             state: Mutex::new(State::default()),
+            apply_lock: tokio::sync::Mutex::new(()),
         }
     }
 
@@ -117,10 +120,27 @@ impl Updater {
         Ok(self.slots.rollback()?)
     }
 
+    /// The newest guest we already have: an older (but still valid) manifest
+    /// must not replace a newer staged update.
     fn installed(&self) -> Installed {
+        let cur = self.slots.current();
+        let staged = self.slots.state().staged;
+        let newest = match (cur, staged) {
+            (Some(c), Some(s)) => {
+                let newer = match (
+                    sparrowed_update::manifest::parse_version(&s),
+                    sparrowed_update::manifest::parse_version(&c),
+                ) {
+                    (Ok(sv), Ok(cv)) => sv > cv,
+                    _ => false,
+                };
+                Some(if newer { s } else { c })
+            }
+            (c, s) => c.or(s),
+        };
         Installed {
             app: sparrowed_core::VERSION.to_string(),
-            guest: self.slots.current(),
+            guest: newest,
         }
     }
 
@@ -145,8 +165,15 @@ impl Updater {
         })
         .await?;
         let now = Timestamp::now().to_string();
+        let blocked = self.slots.blocked();
         match res {
-            Ok((m, offer)) => {
+            Ok((m, mut offer)) => {
+                if let Some(g) = &offer.guest {
+                    if blocked.contains(&g.version) {
+                        info!(guest = %g.version, "offered guest is blocked (failed to boot or rolled back); ignoring");
+                        offer.guest = None;
+                    }
+                }
                 let mut parts = Vec::new();
                 if let Some(g) = &offer.guest {
                     parts.push(format!("guest image {}", g.version));
@@ -188,7 +215,83 @@ impl Updater {
         self.apply_inner(true).await
     }
 
+    /// Unpacked app release waiting for the engine to stop.
+    pub fn staged_app(&self) -> Option<(String, PathBuf)> {
+        let v = self.st(|s| s.staged_app.clone())?;
+        let dir = self
+            .paths
+            .staging_dir()
+            .join(format!("app-{v}"))
+            .join(format!("sparrowed-{v}"));
+        dir.join("bin/sparrowedd").exists().then_some((v, dir))
+    }
+
+    /// Install a staged app release: binaries are replaced atomically by
+    /// rename, `sparrowedd` is re-signed with the entitlement and the menu-bar
+    /// app is swapped. Only call while the engine is stopped. The caller then
+    /// exits so launchd starts the new daemon.
+    pub fn install_staged_app(&self) -> Result<Option<String>> {
+        let Some((version, dir)) = self.staged_app() else {
+            return Ok(None);
+        };
+        let bin = self.paths.bin_dir();
+        for entry in std::fs::read_dir(dir.join("bin"))? {
+            let src = entry?.path();
+            let Some(name) = src.file_name().map(|n| n.to_string_lossy().into_owned()) else {
+                continue;
+            };
+            let tmp = bin.join(format!(".{name}.new"));
+            std::fs::copy(&src, &tmp)?;
+            std::fs::rename(&tmp, bin.join(&name))?;
+        }
+        let ent = dir.join("entitlements/sparrowedd.entitlements");
+        let st = std::process::Command::new("/usr/bin/codesign")
+            .args(["-s", "-", "--force", "--entitlements"])
+            .arg(&ent)
+            .arg(bin.join("sparrowedd"))
+            .status()?;
+        if !st.success() {
+            bail!("could not re-sign sparrowedd");
+        }
+        let new_app = dir.join("Sparrowed.app");
+        if new_app.is_dir() {
+            let apps = std::env::var_os("SPARROWED_APP_DIR")
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from)
+                .or_else(|| {
+                    sparrowed_core::paths::home_dir()
+                        .ok()
+                        .map(|h| h.join("Applications"))
+                });
+            if let Some(apps) = apps {
+                let dest = apps.join("Sparrowed.app");
+                let old = apps.join("Sparrowed.app.old");
+                let _ = std::fs::remove_dir_all(&old);
+                if dest.exists() {
+                    std::fs::rename(&dest, &old)?;
+                }
+                std::fs::create_dir_all(&apps)?;
+                let ok = std::process::Command::new("/bin/cp")
+                    .arg("-R")
+                    .arg(&new_app)
+                    .arg(&dest)
+                    .status()?
+                    .success();
+                if ok {
+                    let _ = std::fs::remove_dir_all(&old);
+                } else if old.exists() {
+                    std::fs::rename(&old, &dest)?;
+                }
+            }
+        }
+        let _ = std::fs::remove_dir_all(self.paths.staging_dir().join(format!("app-{version}")));
+        self.st(|s| s.staged_app = None);
+        info!(%version, "installed sparrowed app update; restarting the daemon");
+        Ok(Some(version))
+    }
+
     async fn apply_inner(&self, include_app: bool) -> Result<String> {
+        let _serial = self.apply_lock.lock().await;
         let (manifest, guest, app) = self.st(|s| {
             (
                 s.manifest.clone(),
@@ -206,10 +309,13 @@ impl Updater {
             let mirrors = manifest.mirrors.clone();
             let security = manifest.security.prompt_restart;
             let v = g.version.clone();
-            tokio::task::spawn_blocking(move || {
-                stage_guest(&staging, &slots_dir, &g, &mirrors, security)
-            })
-            .await??;
+            let staged_already = self.slots.state().staged.as_deref() == Some(v.as_str());
+            if !staged_already {
+                tokio::task::spawn_blocking(move || {
+                    stage_guest(&staging, &slots_dir, &g, &mirrors, security)
+                })
+                .await??;
+            }
             self.st(|s| s.guest = None);
             info!(guest = %v, "guest image downloaded, verified and staged");
             done.push(format!(
@@ -257,7 +363,7 @@ impl Updater {
             let wait = if cfg.update.check_interval.is_zero() {
                 Duration::from_secs(3600)
             } else {
-                cfg.update.check_interval + jitter
+                cfg.update.check_interval.saturating_add(jitter)
             };
             tokio::time::sleep(wait).await;
         }
@@ -291,12 +397,32 @@ fn stage_guest(
     mirrors: &[String],
     security: bool,
 ) -> Result<()> {
+    if Slots::new(slots_dir).blocked().contains(&g.version) {
+        bail!(
+            "guest {} failed to boot or was rolled back before; not downloading it",
+            g.version
+        );
+    }
     std::fs::create_dir_all(staging)?;
-    let work = staging.join(format!("guest-{}.partial", g.version));
+    let work = staging.join(format!(
+        "guest-{}.{}.partial",
+        g.version,
+        std::process::id()
+    ));
     if work.exists() {
         std::fs::remove_dir_all(&work)?;
     }
     std::fs::create_dir_all(&work)?;
+    // Remove the partial download on every error path.
+    struct Cleanup<'a>(&'a Path, bool);
+    impl Drop for Cleanup<'_> {
+        fn drop(&mut self) {
+            if !self.1 {
+                let _ = std::fs::remove_dir_all(self.0);
+            }
+        }
+    }
+    let mut cleanup = Cleanup(&work, false);
     let tag = format!("guest-{}", g.version);
     for name in GUEST_FILES {
         let a = g
@@ -304,7 +430,12 @@ fn stage_guest(
             .get(name)
             .with_context(|| format!("manifest has no {name}"))?;
         let compressed = work.join(format!("{name}.zst"));
-        fetch_verified(&mirror_urls(&a.url, mirrors, &tag), &a.sha256, &compressed)?;
+        fetch_verified(
+            &mirror_urls(&a.url, mirrors, &tag),
+            &a.sha256,
+            a.size,
+            &compressed,
+        )?;
         let out = match name {
             "root" => "root.erofs",
             other => other,
@@ -312,9 +443,18 @@ fn stage_guest(
         unzstd(&compressed, &work.join(out))?;
         std::fs::remove_file(&compressed)?;
     }
+    for f in ["Image", "initramfs", "root.erofs"] {
+        let len = std::fs::metadata(work.join(f))
+            .map(|m| m.len())
+            .unwrap_or(0);
+        if len == 0 {
+            bail!("guest {}: {f} is empty after unpacking", g.version);
+        }
+    }
     let manifest = serde_json::json!({ "version": g.version, "source": "update" });
     std::fs::write(work.join("manifest.json"), manifest.to_string())?;
     Slots::new(slots_dir).stage(&g.version, &work, security)?;
+    cleanup.1 = true;
     Ok(())
 }
 
@@ -322,7 +462,7 @@ fn stage_app(staging: &Path, a: &AppRelease, mirrors: &[String]) -> Result<PathB
     std::fs::create_dir_all(staging)?;
     let tag = format!("app-{}", a.version);
     let zst = staging.join(format!("app-{}.tar.zst", a.version));
-    fetch_verified(&mirror_urls(&a.url, mirrors, &tag), &a.sha256, &zst)?;
+    fetch_verified(&mirror_urls(&a.url, mirrors, &tag), &a.sha256, a.size, &zst)?;
     let tar = staging.join(format!("app-{}.tar", a.version));
     unzstd(&zst, &tar)?;
     std::fs::remove_file(&zst)?;

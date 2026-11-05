@@ -271,6 +271,18 @@ impl ConfigFile {
             Some(d) => parse_duration(d).map_err(unit("update.check_interval"))?,
             None => Duration::from_secs(24 * 3600),
         };
+        const MAX_INTERVAL: Duration = Duration::from_secs(30 * 86400);
+        for (key, d) in [
+            ("vm.idle_stop", idle_stop),
+            ("update.check_interval", check_interval),
+        ] {
+            if d > MAX_INTERVAL {
+                return Err(ConfigError::Invalid {
+                    key: key.into(),
+                    msg: "must be at most 30d".into(),
+                });
+            }
+        }
         let channel = self
             .update
             .channel
@@ -327,6 +339,11 @@ impl ConfigFile {
             key: key.to_string(),
             msg: msg.to_string(),
         };
+        if value.trim().is_empty() {
+            return Err(invalid(
+                "empty value; use `sparrowed config unset` to restore the default",
+            ));
+        }
         let boolean = |v: &str| match v {
             "true" | "yes" | "on" => Ok(true),
             "false" | "no" | "off" => Ok(false),
@@ -349,14 +366,23 @@ impl ConfigFile {
             "vm.rosetta" => self.vm.rosetta = Some(boolean(value)?),
             "network.expose_to_lan" => self.network.expose_to_lan = Some(boolean(value)?),
             "files.shares" => {
-                self.files.shares = Some(
+                // "none" shares nothing (an explicit empty list).
+                let list: Vec<String> = if value.trim() == "none" {
+                    Vec::new()
+                } else {
                     value
                         .split(',')
                         .map(str::trim)
                         .filter(|s| !s.is_empty())
                         .map(String::from)
-                        .collect(),
-                )
+                        .collect()
+                };
+                if list.is_empty() && value.trim() != "none" {
+                    return Err(invalid(
+                        "give a comma-separated list, or \"none\" to share nothing",
+                    ));
+                }
+                self.files.shares = Some(list)
             }
             "update.auto" => self.update.auto = Some(boolean(value)?),
             "update.channel" => self.update.channel = Some(value.to_string()),
@@ -529,6 +555,8 @@ mod tests {
             "[vm]\nmemory = \"100MiB\"",
             "[vm]\nmemory = \"7GiB\"",
             "[vm]\nidle_stop = \"soon\"",
+            "[vm]\nidle_stop = \"400d\"",
+            "[update]\ncheck_interval = \"18446744073709551615s\"",
             "[files]\nshares = [\"/\"]",
             "[files]\nshares = [\"relative/dir\"]",
             "[update]\nchannel = \"nightly\"",
@@ -554,6 +582,14 @@ mod tests {
         f.set("files.shares", "~/code, /tmp/x").unwrap();
         assert!(f.set("vm.gpu", "1").is_err());
         assert!(f.set("vm.rosetta", "maybe").is_err());
+        assert!(
+            f.set("files.shares", "").is_err(),
+            "empty set must not silently unset"
+        );
+        assert!(f.set("update.url", "  ").is_err());
+        let mut none = ConfigFile::default();
+        none.set("files.shares", "none").unwrap();
+        assert!(none.resolve(&M1_8GB).unwrap().files.shares.is_empty());
         f.save(&path).unwrap();
         let g = ConfigFile::load(&path).unwrap();
         assert_eq!(f, g);

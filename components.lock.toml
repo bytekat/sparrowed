@@ -32,6 +32,7 @@ busybox-binsh = "1.37.0-r31"
 ca-certificates = "20261020-r0"
 ca-certificates-bundle = "20261020-r0"
 e2fsprogs = "1.47.4-r0"
+e2fsprogs-extra = "1.47.4-r0"
 e2fsprogs-libs = "1.47.4-r0"
 ifupdown-ng = "0.13.0-r0"
 iptables = "1.8.13-r0"
@@ -69,6 +70,15 @@ zstd-libs = "1.5.7-r2"
 [alpine.kernel]
 package = "linux-virt"
 version = "6.18.60-r0"
+
+# Build-container tools (not shipped, except busybox-static as the initramfs shell)
+[alpine.build_tools]
+busybox-static = "1.37.0-r31"
+cpio = "2.15-r0"
+erofs-utils = "1.9.1-r0"
+file = "5.47-r2"
+kmod = "34.2-r1"
+zstd = "1.5.7-r2"
 # END generated alpine.packages
 
 # Guest: upstream Docker Engine static bundle, linux/arm64. Upstream publishes

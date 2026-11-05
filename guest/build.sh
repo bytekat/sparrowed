@@ -38,9 +38,13 @@ mkdir -p "$WORK" "$OUT/dist"
 ROOT=$WORK/rootfs
 REPOS=$WORK/repositories
 printf '%s/v%s/main\n%s/v%s/community\n' "$ALPINE_MIRROR" "$ALPINE_BRANCH" "$ALPINE_MIRROR" "$ALPINE_BRANCH" >"$REPOS"
+apk update --quiet --repositories-file "$REPOS" >/dev/null 2>&1 || true
 
-log "build tools"
-apk add --no-cache --quiet erofs-utils cpio zstd busybox-static kmod file >/dev/null
+log "build tools (pinned: busybox-static becomes the initramfs PID 1)"
+[ -n "${ALPINE_BUILD_TOOLS:-}" ] || die "[alpine.build_tools] is empty (run 'make lock-guest')"
+# shellcheck disable=SC2086
+apk add --no-cache --quiet --repositories-file "$REPOS" $ALPINE_BUILD_TOOLS >/dev/null ||
+	die "cannot install pinned build tools (run 'make lock-guest')"
 
 # Every name in packages.txt must be pinned.
 for p in $(grep -v '^#' "$SRC/guest/packages.txt" | grep .); do
@@ -169,7 +173,10 @@ rm -rf "$ROOT/etc/runlevels"
 enable sysinit devfs sysfs cgroups
 enable boot modules sysctl hostname sparrowed-agent sparrowed-swap sparrowed-net sparrowed-mounts
 enable default sparrowed-docker
-mkdir -p "$ROOT/etc/runlevels/shutdown" "$ROOT/etc/runlevels/nonetwork"
+# Clean shutdown: stop leftover processes, then remount filesystems read-only
+# so the data disk is never left dirty.
+enable shutdown killprocs mount-ro
+mkdir -p "$ROOT/etc/runlevels/nonetwork"
 # Never let anything wipe /tmp: it may be the Mac's /private/tmp (virtiofs).
 rm -f "$ROOT/etc/init.d/bootmisc" "$ROOT/etc/init.d/hwdrivers" "$ROOT/etc/init.d/machine-id"
 

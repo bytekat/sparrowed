@@ -8,6 +8,9 @@ output_log=/var/log/docker.log
 error_log=/var/log/docker.log
 respawn_delay=2
 respawn_max=5
+# Give dockerd time to stop containers gracefully (daemon.json
+# shutdown-timeout is 15 s) before it is killed.
+retry="TERM/20/KILL/5"
 rc_ulimit="-n 1048576 -u unlimited"
 
 start_pre() {

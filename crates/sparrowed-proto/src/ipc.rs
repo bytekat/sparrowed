@@ -112,11 +112,13 @@ impl ApiResult {
     }
 }
 
-/// `PATCH /v1/config` body: dotted key -> TOML-ish value given as a string.
+/// `PATCH /v1/config` body: dotted key and its new value (as typed on the
+/// command line). `value: None` removes the key so its default applies.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConfigPatch {
     pub key: String,
-    pub value: String,
+    #[serde(default)]
+    pub value: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

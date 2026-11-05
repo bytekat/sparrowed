@@ -44,6 +44,29 @@ struct PortBinding {
 struct NetworkSettings {
     #[serde(rename = "Ports", default)]
     ports: Option<BTreeMap<String, Option<Vec<PortBinding>>>>,
+    #[serde(rename = "Networks", default)]
+    networks: Option<BTreeMap<String, Endpoint>>,
+}
+
+#[derive(Debug, Deserialize)]
+struct Endpoint {
+    #[serde(rename = "IPAddress", default)]
+    ip: String,
+}
+
+/// A published TCP port that Docker's DNAT rules will not deliver from
+/// `eth0` (bound to 127.0.0.1, ::1, :: or another specific address): the
+/// agent splices `<guest ip>:host_port` to `container_ip:container_port`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Splice {
+    pub host_port: u16,
+    pub container_ip: String,
+    pub container_port: u16,
+}
+
+/// Host IPs whose bindings are reachable from eth0 through Docker's DNAT.
+pub fn reachable_from_eth0(host_ip: &str, guest_ip: &str) -> bool {
+    host_ip.is_empty() || host_ip == "0.0.0.0" || host_ip == guest_ip
 }
 
 #[derive(Debug, Deserialize)]
@@ -59,11 +82,31 @@ struct Inspect {
 /// Published ports of a container from `GET /containers/{id}/json`.
 /// IPv6 bindings (`::`) are folded into their IPv4 twin: the host side always
 /// forwards one port number once.
+#[cfg(test)]
 pub fn published_ports(inspect_json: &[u8]) -> Result<Vec<PortEvent>, serde_json::Error> {
+    Ok(published_ports_with_splices(inspect_json, "192.168.127.2")?.0)
+}
+
+/// Published ports plus the splices needed for bindings eth0 cannot reach.
+pub fn published_ports_with_splices(
+    inspect_json: &[u8],
+    guest_ip: &str,
+) -> Result<(Vec<PortEvent>, Vec<Splice>), serde_json::Error> {
     let c: Inspect = serde_json::from_slice(inspect_json)?;
     let mut out: Vec<PortEvent> = Vec::new();
+    let mut splices: Vec<Splice> = Vec::new();
+    let container_ip = c
+        .network
+        .as_ref()
+        .and_then(|n| n.networks.as_ref())
+        .and_then(|nets| {
+            nets.values()
+                .map(|e| e.ip.clone())
+                .find(|ip| !ip.is_empty())
+        })
+        .unwrap_or_default();
     let Some(ports) = c.network.and_then(|n| n.ports) else {
-        return Ok(out);
+        return Ok((out, splices));
     };
     for (key, bindings) in ports {
         let proto = match key.rsplit('/').next() {
@@ -71,12 +114,32 @@ pub fn published_ports(inspect_json: &[u8]) -> Result<Vec<PortEvent>, serde_json
             Some("udp") => PortProto::Udp,
             _ => continue, // sctp is not forwarded
         };
-        for b in bindings.unwrap_or_default() {
+        let container_port: u16 = key
+            .split('/')
+            .next()
+            .and_then(|p| p.parse().ok())
+            .unwrap_or(0);
+        let bindings = bindings.unwrap_or_default();
+        let any_reachable = bindings
+            .iter()
+            .any(|b| reachable_from_eth0(&b.host_ip, guest_ip));
+        for b in bindings {
             let Ok(port) = b.host_port.parse::<u16>() else {
                 continue;
             };
             if out.iter().any(|e| e.port == port && e.proto == proto) {
                 continue;
+            }
+            if !any_reachable
+                && proto == PortProto::Tcp
+                && !container_ip.is_empty()
+                && container_port != 0
+            {
+                splices.push(Splice {
+                    host_port: port,
+                    container_ip: container_ip.clone(),
+                    container_port,
+                });
             }
             out.push(PortEvent {
                 action: PortAction::Add,
@@ -89,7 +152,7 @@ pub fn published_ports(inspect_json: &[u8]) -> Result<Vec<PortEvent>, serde_json
         }
     }
     out.sort_by_key(|e| (e.port, e.proto));
-    Ok(out)
+    Ok((out, splices))
 }
 
 #[derive(Debug, Deserialize)]
@@ -179,6 +242,27 @@ mod tests {
         assert_eq!(p[1].requested_host_ip, "0.0.0.0");
         let none = br#"{"Id":"x","Name":"/y","NetworkSettings":{"Ports":{}}}"#;
         assert!(published_ports(none).unwrap().is_empty());
+    }
+
+    #[test]
+    fn loopback_bindings_need_a_splice() {
+        let j = br#"{"Id":"abc","Name":"/db","NetworkSettings":{
+            "Ports":{"5432/tcp":[{"HostIp":"127.0.0.1","HostPort":"15432"}],
+                     "80/tcp":[{"HostIp":"0.0.0.0","HostPort":"8080"},{"HostIp":"::","HostPort":"8080"}]},
+            "Networks":{"bridge":{"IPAddress":"172.17.0.5"}}}}"#;
+        let (ports, splices) = published_ports_with_splices(j, "192.168.127.2").unwrap();
+        assert_eq!(ports.len(), 2);
+        assert_eq!(
+            splices,
+            vec![Splice {
+                host_port: 15432,
+                container_ip: "172.17.0.5".into(),
+                container_port: 5432
+            }]
+        );
+        assert!(reachable_from_eth0("", "192.168.127.2"));
+        assert!(reachable_from_eth0("192.168.127.2", "192.168.127.2"));
+        assert!(!reachable_from_eth0("::1", "192.168.127.2"));
     }
 
     #[test]

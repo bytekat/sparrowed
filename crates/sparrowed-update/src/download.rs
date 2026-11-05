@@ -86,7 +86,12 @@ pub fn sha256_file(p: &Path) -> Result<String, UpdateError> {
 
 /// Download `urls[0]` (falling back to the others) into `dest` and verify
 /// its sha256. On every failure `dest` is removed.
-pub fn fetch_verified(urls: &[String], sha256: &str, dest: &Path) -> Result<(), UpdateError> {
+pub fn fetch_verified(
+    urls: &[String],
+    sha256: &str,
+    size: u64,
+    dest: &Path,
+) -> Result<(), UpdateError> {
     let name = dest
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
@@ -95,18 +100,38 @@ pub fn fetch_verified(urls: &[String], sha256: &str, dest: &Path) -> Result<(), 
     for url in urls {
         let _ = std::fs::remove_file(dest);
         debug!(%url, "downloading");
-        let st = curl(url)?.arg("--output").arg(dest).arg(url).status();
+        let st = curl(url)?
+            .arg("--max-filesize")
+            .arg(size.to_string())
+            .arg("--output")
+            .arg(dest)
+            .arg(url)
+            .status();
         match st {
             Ok(s) if s.success() => {}
             Ok(s) => {
                 warn!(%url, status = %s, "download failed; trying the next mirror");
-                last = UpdateError::Download(format!("{url}: curl exited with {s}"));
+                // curl exit 63: --max-filesize exceeded (aborted early).
+                last = if s.code() == Some(63) {
+                    UpdateError::Download(format!(
+                        "{url}: larger than the {size} bytes the signed manifest says; download aborted"
+                    ))
+                } else {
+                    UpdateError::Download(format!("{url}: curl exited with {s}"))
+                };
+                let _ = std::fs::remove_file(dest);
                 continue;
             }
             Err(e) => {
                 last = UpdateError::Download(format!("running curl: {e}"));
                 continue;
             }
+        }
+        let len = std::fs::metadata(dest).map(|m| m.len()).unwrap_or(0);
+        if len != size {
+            warn!(%url, len, size, "size differs from the signed manifest; trying the next mirror");
+            last = UpdateError::Download(format!("{url}: got {len} bytes, manifest says {size}"));
+            continue;
         }
         let got = sha256_file(dest)?;
         if got.eq_ignore_ascii_case(sha256) {
@@ -152,7 +177,12 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let dest = tmp.path().join("out");
         // A URL curl cannot fetch (refused scheme) -> error, nothing left behind.
-        let r = fetch_verified(&["http://example.invalid/x".into()], &"0".repeat(64), &dest);
+        let r = fetch_verified(
+            &["http://example.invalid/x".into()],
+            &"0".repeat(64),
+            1,
+            &dest,
+        );
         assert!(r.is_err());
         assert!(!dest.exists());
         std::fs::write(&dest, b"hello").unwrap();

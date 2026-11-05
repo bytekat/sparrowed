@@ -1,5 +1,18 @@
 //! `sparrowed`: command-line client of `sparrowedd`.
 
+/// `println!` that ignores a closed stdout (`sparrowed status | head`)
+/// instead of panicking with "failed printing to stdout: Broken pipe".
+macro_rules! println {
+    () => {{
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stdout());
+    }};
+    ($($arg:tt)*) => {{
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stdout(), $($arg)*);
+    }};
+}
+
 mod client;
 mod setup;
 
@@ -17,7 +30,7 @@ use crate::client::Client;
 #[derive(Parser)]
 #[command(
     name = "sparrowed",
-    version,
+    version = sparrowed_core::VERSION,
     about = "A minimal container engine for Apple-silicon Macs",
     long_about = "sparrowed runs the upstream Docker Engine in a small Linux VM.\n\
                   Use the normal `docker` and `docker compose` commands with the `sparrowed` context."
@@ -218,12 +231,12 @@ async fn config(paths: &Paths, cmd: ConfigCmd) -> Result<()> {
             }
             Ok(())
         }
-        ConfigCmd::Set { key, value } => patch(paths, key, value).await,
-        ConfigCmd::Unset { key } => patch(paths, key, String::new()).await,
+        ConfigCmd::Set { key, value } => patch(paths, key, Some(value)).await,
+        ConfigCmd::Unset { key } => patch(paths, key, None).await,
     }
 }
 
-async fn patch(paths: &Paths, key: String, value: String) -> Result<()> {
+async fn patch(paths: &Paths, key: String, value: Option<String>) -> Result<()> {
     if let Ok(c) = Client::connect(paths).await {
         let body = serde_json::to_vec(&ConfigPatch { key, value })?;
         return print_result(c.patch("/v1/config", body).await?);
@@ -231,10 +244,9 @@ async fn patch(paths: &Paths, key: String, value: String) -> Result<()> {
     // Daemon not running: edit the file directly (same validation).
     let path = paths.config_file();
     let mut file = sparrowed_core::config::ConfigFile::load(&path)?;
-    if value.is_empty() {
-        file.unset(&key)?;
-    } else {
-        file.set(&key, &value)?;
+    match &value {
+        None => file.unset(&key)?,
+        Some(v) => file.set(&key, v)?,
     }
     file.resolve(&sparrowed_core::host::HostInfo::detect())?;
     paths.ensure()?;

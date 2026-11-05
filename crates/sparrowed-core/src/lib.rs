@@ -12,8 +12,12 @@ pub mod units;
 pub use config::Config;
 pub use paths::Paths;
 
-/// Version of the host programs (daemon, CLI), from Cargo.
-pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+/// Version of the host programs (daemon, CLI): Cargo's, unless the build sets
+/// `SPARROWED_VERSION` (release tooling and the app-update e2e test).
+pub const VERSION: &str = match option_env!("SPARROWED_VERSION") {
+    Some(v) => v,
+    None => env!("CARGO_PKG_VERSION"),
+};
 
 /// Name of the Docker CLI context `sparrowed setup` creates.
 pub const DOCKER_CONTEXT: &str = "sparrowed";

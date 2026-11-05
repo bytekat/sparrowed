@@ -19,6 +19,14 @@ apk add --root "$W/root" --repositories-file "$W/repos" --keys-dir "$W/root/etc/
 	--no-cache --no-scripts --quiet --upgrade $pkgs >&2
 awk '/^P:/{p=substr($0,3)} /^V:/{print p "=" substr($0,3)}' "$W/root/lib/apk/db/installed" | sort
 
+# Build tools used inside the build container (busybox-static ends up as the
+# initramfs PID 1, erofs-utils writes the root image).
+apk update --quiet --repositories-file "$W/repos" >/dev/null 2>&1
+for t in busybox-static erofs-utils cpio zstd kmod file; do
+	v=$(apk policy --repositories-file "$W/repos" "$t" 2>/dev/null | sed -n '2s/^ *\([^:]*\):.*/\1/p')
+	[ -n "$v" ] && echo "build:$t=$v"
+done
+
 # Kernel: resolved separately (see packages.txt).
 mkdir -p "$W/kroot"
 apk add --root "$W/kroot" --initdb --repositories-file "$W/repos" --keys-dir "$W/root/etc/apk/keys" \
