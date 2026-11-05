@@ -1,5 +1,6 @@
 [package]
 name = "sparrowed-cli"
+description = "sparrowed command-line interface"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -10,6 +11,18 @@ name = "sparrowed"
 path = "src/main.rs"
 
 [dependencies]
+sparrowed-core.workspace = true
+sparrowed-proto.workspace = true
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+clap.workspace = true
+tokio.workspace = true
+hyper.workspace = true
+http-body-util.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
 
 [lints]
 workspace = true

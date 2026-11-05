@@ -1,4 +1,5 @@
-# Loaded by the initramfs, in this order (dependencies first).
+# Loaded by the initramfs, in this order (dependencies first). Everything the
+# early boot needs from virtio is here so no hotplug daemon is required.
 virtio_blk
 erofs
 crc16
@@ -6,3 +7,14 @@ mbcache
 jbd2
 ext4
 overlay
+vsock
+vmw_vsock_virtio_transport_common
+vmw_vsock_virtio_transport
+failover
+net_failover
+virtio_net
+rng-core
+virtio-rng
+virtio_balloon
+fuse
+virtiofs

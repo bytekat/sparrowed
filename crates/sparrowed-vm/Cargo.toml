@@ -1,11 +1,43 @@
 [package]
 name = "sparrowed-vm"
+description = "Apple Virtualization framework wrapper for sparrowed (macOS only)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+thiserror.workspace = true
+tracing.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+libc.workspace = true
+objc2 = "0.6.5"
+block2 = "0.6.2"
+dispatch2 = "0.3.1"
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSArray", "NSError", "NSFileHandle", "NSObject", "NSString", "NSURL", "NSDictionary"] }
+objc2-virtualization = { version = "0.3.2", default-features = false, features = [
+  "std", "block2", "dispatch2",
+  "VZVirtualMachine", "VZVirtualMachineConfiguration", "VZVirtualMachineDelegate",
+  "VZBootLoader", "VZLinuxBootLoader",
+  "VZPlatformConfiguration", "VZGenericPlatformConfiguration",
+  "VZStorageDeviceConfiguration", "VZStorageDeviceAttachment", "VZVirtioBlockDeviceConfiguration", "VZDiskImageStorageDeviceAttachment",
+  "VZNetworkDeviceConfiguration", "VZNetworkDeviceAttachment", "VZVirtioNetworkDeviceConfiguration", "VZFileHandleNetworkDeviceAttachment", "VZMACAddress",
+  "VZDirectorySharingDeviceConfiguration", "VZVirtioFileSystemDeviceConfiguration", "VZDirectoryShare", "VZSharedDirectory", "VZMultipleDirectoryShare", "VZLinuxRosettaDirectoryShare",
+  "VZSocketDeviceConfiguration", "VZVirtioSocketDeviceConfiguration", "VZSocketDevice", "VZVirtioSocketDevice", "VZVirtioSocketConnection",
+  "VZMemoryBalloonDeviceConfiguration", "VZVirtioTraditionalMemoryBalloonDeviceConfiguration", "VZMemoryBalloonDevice", "VZVirtioTraditionalMemoryBalloonDevice",
+  "VZEntropyDeviceConfiguration", "VZVirtioEntropyDeviceConfiguration",
+  "VZSerialPortConfiguration", "VZSerialPortAttachment", "VZVirtioConsoleDeviceSerialPortConfiguration", "VZFileHandleSerialPortAttachment",
+  "VZNetworkDevice",
+] }
+
+[dev-dependencies]
+tempfile.workspace = true
+sparrowed-proto.workspace = true
+serde_json.workspace = true
 
 [lints]
 workspace = true
+
+[[example]]
+name = "boot"

@@ -4,6 +4,7 @@
 
 pub mod config;
 pub mod host;
+pub mod http;
 pub mod logging;
 pub mod paths;
 pub mod units;

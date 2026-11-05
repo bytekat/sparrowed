@@ -68,3 +68,69 @@ check-kernel correctly rejected a kernel without vsock
    (still never modifying the EROFS image) rather than only `/etc`.
 4. gvproxy exposes its forwarder API *inside* the VM at 192.168.127.1:80;
    M3 must use `-api-token-file`.
+
+## M1 — boot the VM from Rust; agent reports ready over vsock
+
+**Gate:** `sparrowedd` boots the guest through `objc2-virtualization`, the agent
+answers `hello` on vsock 6000 and pushes `ready` once dockerd answers
+`/_ping`; cold start measured (target ≤ 3 s); clean shutdown.
+
+### Bring-up with the `sparrowed-vm` example (`make boot-example`)
+
+No network, no shares; data disk already formatted:
+
+```
+[   251 ms] VM started (state Running)
+[   682 ms] vsock control connected
+[   682 ms] {"id":1,"result":{"kind":"hello","agent_version":"0.1.0","protocol":1,"kernel":"6.18.60-0-virt","uptime_ms":280,"docker_ready":false}}
+[  1038 ms] {"event":"ready","data":{"docker_version":"29.9.3","uptime_ms":640}}
+[  1038 ms] READY
+stats: {"id":2,"result":{"kind":"stats","mem_total_kib":2981592,"mem_available_kib":2724120,"swap_total_kib":745396,...,"data_disk_total_bytes":67049664512,...}}
+[  4175 ms] GuestStopped after shutdown request (3136 ms)
+```
+
+### Through the daemon (`sparrowed start` / `stop`), full device set
+
+gvproxy NIC, three virtiofs shares, Rosetta, vsock, balloon, entropy, console.
+Four consecutive cold starts (power-on to Docker `/_ping`), from
+`~/.sparrowed/logs/sparrowedd.log`:
+
+```
+booting VM guest=2026.11.1 cpus=4 memory_mib=3072 rosetta=true shares=3
+engine ready boot_ms=1031 vm_started_ms=171 docker=29.9.3
+booting VM guest=2026.11.1 cpus=4 memory_mib=3072 rosetta=false shares=3
+engine ready boot_ms=862 vm_started_ms=155 docker=29.9.3
+booting VM guest=2026.11.1 cpus=4 memory_mib=3072 rosetta=false shares=1
+engine ready boot_ms=925 vm_started_ms=157 docker=29.9.3
+booting VM guest=2026.11.1 cpus=4 memory_mib=3072 rosetta=true shares=1
+engine ready boot_ms=905 vm_started_ms=152 docker=29.9.3
+```
+
+**Cold start: 0.86–1.03 s** (target ≤ 3 s). The very first boot after install
+took 3.0 s, because it formats the data disk and VZ initializes Rosetta and
+virtiofs for the first time.
+
+Guest console (abridged): OpenRC starts at 0.36 s, Docker starts at 0.50 s;
+the shutdown request powers the VM off in about 3 s:
+
+```
+[   0.355]    OpenRC 0.63.2 is starting up Linux 6.18.60-0-virt (aarch64)
+[   0.480] sparrowed-agent  | * Starting sparrowed-agent ...
+[   0.482] sparrowed-mounts | * Mounting shared folders ... [ ok ]
+[   0.486] sparrowed-mounts | * Enabling Rosetta for linux/amd64 ... [ ok ]
+[   0.504] sparrowed-docker | * Starting sparrowed-docker ... [ ok ]
+[   1.981] The system is going down NOW!
+[   2.985] Requesting system poweroff
+```
+
+### Findings
+
+- objc2-virtualization 0.3.2 covered every API we need. No Swift shim was
+  required; every call is `unsafe` and confined to `sparrowed-vm`.
+- The vsock fd that VZ hands over is a stream socket. It works as a tokio
+  `UnixStream` after `dup()` (the connection object closes its own copy).
+- A guest *reboot* does not stop a VZ VM, so a kernel panic must not reboot.
+  We keep the default `panic=0` (hang) and the host times out after 30 s.
+- First bug found on hardware: the agent could not listen because nothing
+  loaded `vmw_vsock_virtio_transport`. No hotplug daemon runs in the guest,
+  so the initramfs now loads every virtio driver explicitly.

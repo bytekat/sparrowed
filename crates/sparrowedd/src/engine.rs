@@ -1,0 +1,824 @@
+//! The engine: VM lifecycle (stopped -> starting -> running -> stopping),
+//! gvproxy, the control channel, published ports, clock sync and idle stop.
+
+use std::os::fd::OwnedFd;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex as StdMutex, RwLock};
+use std::time::{Duration, Instant, SystemTime};
+
+use anyhow::{anyhow, bail, Context, Result};
+use sparrowed_core::config::{ConfigFile, StartMode};
+use sparrowed_core::host::HostInfo;
+use sparrowed_core::{Config, Paths};
+use sparrowed_proto::control::{Call, Event, PortAction, PortEvent, Reply, Stats};
+use sparrowed_proto::ipc::{EngineState, ForwardedPort, Status};
+use sparrowed_proto::{CONTROL_PORT, DOCKER_PORT, PROTOCOL_VERSION};
+use sparrowed_vm::{NetworkSpec, Vm, VmEvent, VmSpec};
+use tokio::net::UnixStream;
+use tokio::sync::{mpsc, watch, Mutex};
+use tokio::task::JoinHandle;
+use tracing::{debug, error, info, warn};
+
+use crate::control::{now_unix_nanos, ControlClient};
+use crate::gvproxy::{self, Gvproxy};
+use crate::images;
+
+const BOOT_TIMEOUT: Duration = Duration::from_secs(30);
+const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(20);
+const CLOCK_TICK: Duration = Duration::from_secs(5);
+const CLOCK_RESYNC: Duration = Duration::from_secs(60);
+
+/// Everything that exists only while the VM runs.
+struct Running {
+    vm: Arc<Vm>,
+    control: Arc<StdMutex<ControlClient>>,
+    gvproxy: Arc<Mutex<Option<Gvproxy>>>,
+    stopped: watch::Receiver<bool>,
+    tasks: Vec<JoinHandle<()>>,
+}
+
+#[derive(Default)]
+struct Info {
+    last_boot_ms: Option<u64>,
+    docker_version: Option<String>,
+    guest_version: Option<String>,
+    started_at: Option<Instant>,
+    last_error: Option<String>,
+    stats: Option<Stats>,
+    ports: Vec<ForwardedPort>,
+    last_rollback: Option<String>,
+}
+
+pub struct Engine {
+    pub paths: Paths,
+    host: HostInfo,
+    config: RwLock<Config>,
+    lifecycle: Mutex<Option<Running>>,
+    vm_fast: StdMutex<Option<Arc<Vm>>>,
+    state: watch::Sender<EngineState>,
+    info: StdMutex<Info>,
+    api_conns: AtomicU32,
+    last_activity: StdMutex<Instant>,
+    /// Pre-start hook for guest updates (A/B slot switch, rollback).
+    pub updater: crate::update::Updater,
+}
+
+/// Decrements the API connection count when dropped.
+pub struct ConnGuard(Arc<Engine>);
+impl Drop for ConnGuard {
+    fn drop(&mut self) {
+        self.0.api_conns.fetch_sub(1, Ordering::Relaxed);
+        self.0.touch();
+    }
+}
+
+impl Engine {
+    pub fn new(paths: Paths, host: HostInfo, config: Config) -> Arc<Engine> {
+        let (state, _) = watch::channel(EngineState::Stopped);
+        let updater = crate::update::Updater::new(paths.clone());
+        Arc::new(Engine {
+            paths,
+            host,
+            config: RwLock::new(config),
+            lifecycle: Mutex::new(None),
+            vm_fast: StdMutex::new(None),
+            state,
+            info: StdMutex::new(Info::default()),
+            api_conns: AtomicU32::new(0),
+            last_activity: StdMutex::new(Instant::now()),
+            updater,
+        })
+    }
+
+    pub fn config(&self) -> Config {
+        self.config
+            .read()
+            .map(|c| c.clone())
+            .unwrap_or_else(|p| p.into_inner().clone())
+    }
+
+    /// Re-read `config.toml` (after `PATCH /v1/config`).
+    pub fn reload_config(&self) -> Result<Config> {
+        let file = ConfigFile::load(&self.paths.config_file())?;
+        let cfg = file.resolve(&self.host)?;
+        if let Ok(mut c) = self.config.write() {
+            *c = cfg.clone();
+        }
+        Ok(cfg)
+    }
+
+    pub fn state(&self) -> EngineState {
+        *self.state.borrow()
+    }
+
+    fn set_state(&self, s: EngineState) {
+        info!(state = %s, "engine state");
+        self.state.send_replace(s);
+    }
+
+    fn with_info<R>(&self, f: impl FnOnce(&mut Info) -> R) -> R {
+        let mut g = self.info.lock().unwrap_or_else(|p| p.into_inner());
+        f(&mut g)
+    }
+
+    pub fn touch(&self) {
+        if let Ok(mut t) = self.last_activity.lock() {
+            *t = Instant::now();
+        }
+    }
+
+    pub fn idle_for(&self) -> Duration {
+        self.last_activity
+            .lock()
+            .map(|t| t.elapsed())
+            .unwrap_or_default()
+    }
+
+    pub fn conn_guard(self: &Arc<Self>) -> ConnGuard {
+        self.api_conns.fetch_add(1, Ordering::Relaxed);
+        self.touch();
+        ConnGuard(self.clone())
+    }
+
+    pub fn api_connections(&self) -> u32 {
+        self.api_conns.load(Ordering::Relaxed)
+    }
+
+    pub fn status(&self) -> Status {
+        let cfg = self.config();
+        let state = self.state();
+        let update = Some(self.updater.info(&cfg));
+        self.with_info(|i| Status {
+            state,
+            daemon_version: sparrowed_core::VERSION.to_string(),
+            guest_version: i
+                .guest_version
+                .clone()
+                .or_else(|| images::current(&self.paths).ok().map(|g| g.version)),
+            docker_version: i.docker_version.clone(),
+            cpus: cfg.vm.cpus,
+            memory_mib: cfg.vm.memory_bytes >> 20,
+            last_boot_ms: i.last_boot_ms,
+            uptime_secs: i.started_at.map(|t| t.elapsed().as_secs()),
+            docker_socket: self.paths.docker_socket().display().to_string(),
+            last_error: i.last_error.clone(),
+            ports: i.ports.clone(),
+            update: update.map(|mut u| {
+                u.last_rollback = i.last_rollback.clone().or(u.last_rollback);
+                u
+            }),
+            stats: i.stats.clone(),
+            api_connections: self.api_connections(),
+        })
+    }
+
+    pub fn ports(&self) -> Vec<ForwardedPort> {
+        self.with_info(|i| i.ports.clone())
+    }
+
+    /// The running VM, if any (lock-free path for the Docker proxy).
+    pub fn vm(&self) -> Option<Arc<Vm>> {
+        self.vm_fast.lock().ok().and_then(|v| v.clone())
+    }
+
+    /// Return the running VM, booting it first if `vm.start = on-demand`.
+    pub async fn ensure_running(self: &Arc<Self>) -> Result<Arc<Vm>> {
+        if let Some(vm) = self.vm() {
+            return Ok(vm);
+        }
+        if self.config().vm.start == StartMode::Manual {
+            bail!("the sparrowed engine is stopped (vm.start = manual); run `sparrowed start`");
+        }
+        self.start().await?;
+        self.vm()
+            .ok_or_else(|| anyhow!("engine stopped while starting"))
+    }
+
+    /// Open a new Docker API stream into the guest.
+    pub async fn docker_stream(self: &Arc<Self>) -> Result<UnixStream> {
+        let vm = self.ensure_running().await?;
+        let fd =
+            tokio::task::spawn_blocking(move || vm.connect(DOCKER_PORT, Duration::from_secs(5)))
+                .await??;
+        fd_to_stream(fd)
+    }
+
+    pub async fn start(self: &Arc<Self>) -> Result<()> {
+        let mut guard = self.lifecycle.lock().await;
+        if guard.is_some() {
+            return Ok(());
+        }
+        self.set_state(EngineState::Starting);
+        self.touch();
+        match self.boot().await {
+            Ok(r) => {
+                if let Ok(mut v) = self.vm_fast.lock() {
+                    *v = Some(r.vm.clone());
+                }
+                *guard = Some(r);
+                self.with_info(|i| i.last_error = None);
+                self.set_state(EngineState::Running);
+                Ok(())
+            }
+            Err(e) => {
+                let msg = format!("{e:#}");
+                error!(error = %msg, "engine failed to start");
+                self.with_info(|i| i.last_error = Some(msg));
+                self.set_state(EngineState::Error);
+                Err(e)
+            }
+        }
+    }
+
+    pub async fn stop(self: &Arc<Self>) -> Result<()> {
+        let mut guard = self.lifecycle.lock().await;
+        let Some(r) = guard.take() else {
+            if self.state() == EngineState::Error {
+                self.set_state(EngineState::Stopped);
+            }
+            return Ok(());
+        };
+        self.set_state(EngineState::Stopping);
+        if let Ok(mut v) = self.vm_fast.lock() {
+            *v = None;
+        }
+        self.teardown(r, true).await;
+        self.set_state(EngineState::Stopped);
+        Ok(())
+    }
+
+    pub async fn restart(self: &Arc<Self>) -> Result<()> {
+        self.stop().await?;
+        self.start().await
+    }
+
+    async fn boot(self: &Arc<Self>) -> Result<Running> {
+        let t0 = Instant::now();
+        let cfg = self.config();
+        self.paths.ensure()?;
+        let image = self.updater.prepare_boot()?;
+        let data = images::ensure_data_disk(&self.paths, cfg.vm.disk_max_bytes)?;
+
+        let gv_bin = self.paths.bin_dir().join("gvproxy");
+        let gvproxy = if gv_bin.exists() {
+            Some(Gvproxy::spawn(&self.paths, &gv_bin).await?)
+        } else {
+            warn!(path = %gv_bin.display(), "gvproxy not installed; the VM has no network");
+            None
+        };
+        let network = match &gvproxy {
+            Some(g) => Some(NetworkSpec {
+                fd: g.vm_socket()?,
+                mac: gvproxy::GUEST_MAC.into(),
+                mtu: gvproxy::MTU,
+            }),
+            None => None,
+        };
+        let shares: Vec<(String, PathBuf)> = cfg
+            .files
+            .shares
+            .iter()
+            .filter(|p| p.is_dir())
+            .enumerate()
+            .map(|(i, p)| (format!("s{i}"), p.clone()))
+            .collect();
+        let rosetta = cfg.vm.rosetta && sparrowed_vm::rosetta_installed() == Some(true);
+        if cfg.vm.rosetta && !rosetta {
+            warn!("Rosetta is not installed; linux/amd64 images will not run (sparrowed setup can install it)");
+        }
+        let spec = VmSpec {
+            kernel: image.kernel.clone(),
+            initramfs: image.initramfs.clone(),
+            cmdline: kernel_cmdline(&shares, rosetta),
+            cpus: cfg.vm.cpus,
+            memory_bytes: cfg.vm.memory_bytes,
+            root_disk: image.root.clone(),
+            data_disk: Some(data),
+            console_log: self.paths.console_log(),
+            network,
+            shares,
+            rosetta,
+        };
+        info!(
+            guest = %image.version,
+            cpus = spec.cpus,
+            memory_mib = spec.memory_bytes >> 20,
+            rosetta,
+            shares = spec.shares.len(),
+            "booting VM"
+        );
+
+        let (ev_tx, ev_rx) = std::sync::mpsc::channel::<VmEvent>();
+        let vm = match tokio::task::spawn_blocking(move || Vm::start(spec, ev_tx)).await? {
+            Ok(vm) => Arc::new(vm),
+            Err(e) => {
+                if let Some(g) = gvproxy {
+                    g.stop().await;
+                }
+                return Err(e.into());
+            }
+        };
+        let vm_started_ms = t0.elapsed().as_millis();
+
+        // Bridge framework events into tokio.
+        let (stop_tx, stop_rx) = watch::channel(false);
+        let (vmev_tx, vmev_rx) = mpsc::unbounded_channel::<VmEvent>();
+        std::thread::Builder::new()
+            .name("vm-events".into())
+            .spawn(move || {
+                for ev in ev_rx {
+                    let stopped =
+                        matches!(ev, VmEvent::GuestStopped | VmEvent::StoppedWithError(_));
+                    let _ = vmev_tx.send(ev);
+                    if stopped {
+                        let _ = stop_tx.send(true);
+                    }
+                }
+            })?;
+
+        let gvproxy = Arc::new(Mutex::new(gvproxy));
+        let ready = self.connect_and_wait_ready(&vm, &stop_rx, t0).await;
+        let (control, events, docker_version) = match ready {
+            Ok(r) => r,
+            Err(e) => {
+                let _ = vm.force_stop(Duration::from_secs(10));
+                if let Some(g) = gvproxy.lock().await.take() {
+                    g.stop().await;
+                }
+                self.updater.boot_failed(&image, &format!("{e:#}"));
+                return Err(e);
+            }
+        };
+        let boot_ms = t0.elapsed().as_millis() as u64;
+        info!(
+            boot_ms,
+            vm_started_ms = vm_started_ms as u64,
+            docker = %docker_version,
+            "engine ready"
+        );
+        self.updater.boot_succeeded(&image);
+        self.with_info(|i| {
+            i.last_boot_ms = Some(boot_ms);
+            i.docker_version = Some(docker_version);
+            i.guest_version = Some(image.version.clone());
+            i.started_at = Some(Instant::now());
+            i.ports.clear();
+            i.last_rollback = self.updater.take_rollback_notice();
+        });
+
+        let control = Arc::new(StdMutex::new(control));
+        let tasks = vec![
+            tokio::spawn(event_loop(
+                self.clone(),
+                vm.clone(),
+                control.clone(),
+                gvproxy.clone(),
+                events,
+                vmev_rx,
+                stop_rx.clone(),
+            )),
+            tokio::spawn(clock_and_stats(self.clone(), control.clone())),
+        ];
+        Ok(Running {
+            vm,
+            control,
+            gvproxy,
+            stopped: stop_rx,
+            tasks,
+        })
+    }
+
+    async fn connect_and_wait_ready(
+        self: &Arc<Self>,
+        vm: &Arc<Vm>,
+        stopped: &watch::Receiver<bool>,
+        t0: Instant,
+    ) -> Result<(ControlClient, mpsc::Receiver<Event>, String)> {
+        let deadline = t0 + BOOT_TIMEOUT;
+        let (control, mut events) = connect_control(vm, stopped, deadline).await?;
+        let reply = control
+            .call(
+                Call::Hello {
+                    host_version: sparrowed_core::VERSION.into(),
+                    protocol: PROTOCOL_VERSION,
+                    unix_nanos: now_unix_nanos(),
+                },
+                Duration::from_secs(5),
+            )
+            .await
+            .context("agent hello")?;
+        let Reply::Hello(h) = reply else {
+            bail!("unexpected reply to hello: {reply:?}");
+        };
+        if h.protocol != PROTOCOL_VERSION {
+            bail!(
+                "guest agent speaks protocol {} but sparrowedd needs {PROTOCOL_VERSION}; update the guest image",
+                h.protocol
+            );
+        }
+        info!(
+            agent = %h.agent_version,
+            kernel = %h.kernel,
+            guest_uptime_ms = h.uptime_ms,
+            host_ms = t0.elapsed().as_millis() as u64,
+            "agent hello"
+        );
+        let mut stopped = stopped.clone();
+        loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            tokio::select! {
+                ev = events.recv() => match ev {
+                    Some(Event::Ready { docker_version, uptime_ms }) => {
+                        info!(guest_uptime_ms = uptime_ms, "docker ready");
+                        return Ok((control, events, docker_version));
+                    }
+                    Some(other) => debug!(?other, "event before ready"),
+                    None => bail!("control channel closed before Docker was ready"),
+                },
+                _ = stopped.changed() => {
+                    bail!("VM stopped while starting{}", fatal_suffix(vm));
+                }
+                _ = tokio::time::sleep(remaining) => {
+                    bail!(
+                        "Docker did not become ready within {}s (see {})",
+                        BOOT_TIMEOUT.as_secs(),
+                        self.paths.console_log().display()
+                    );
+                }
+            }
+        }
+    }
+
+    async fn teardown(&self, r: Running, graceful: bool) {
+        let Running {
+            vm,
+            control,
+            gvproxy,
+            mut stopped,
+            tasks,
+        } = r;
+        if !*stopped.borrow() {
+            let mut clean = false;
+            if graceful {
+                let c = control.lock().map(|c| c.clone()).ok();
+                if let Some(c) = c {
+                    if c.call(Call::Shutdown, Duration::from_secs(3)).await.is_ok() {
+                        clean = tokio::time::timeout(SHUTDOWN_TIMEOUT, async {
+                            while !*stopped.borrow() {
+                                if stopped.changed().await.is_err() {
+                                    break;
+                                }
+                            }
+                        })
+                        .await
+                        .is_ok();
+                    }
+                }
+                if !clean {
+                    warn!("guest did not power off in time; forcing stop");
+                }
+            }
+            if !clean {
+                let vm2 = vm.clone();
+                let _ =
+                    tokio::task::spawn_blocking(move || vm2.force_stop(Duration::from_secs(10)))
+                        .await;
+            }
+        }
+        for t in tasks {
+            t.abort();
+        }
+        if let Some(g) = gvproxy.lock().await.take() {
+            g.stop().await;
+        }
+        self.with_info(|i| {
+            i.ports.clear();
+            i.started_at = None;
+            i.stats = None;
+            i.docker_version = None;
+        });
+        info!(age_s = vm.age().as_secs(), "VM stopped");
+    }
+
+    /// Called when the VM stops on its own (guest poweroff, crash).
+    async fn on_vm_exit(self: Arc<Self>, vm: Arc<Vm>, reason: String) {
+        let mut guard = self.lifecycle.lock().await;
+        let same = guard.as_ref().is_some_and(|r| Arc::ptr_eq(&r.vm, &vm));
+        if !same {
+            return;
+        }
+        let Some(r) = guard.take() else { return };
+        if let Ok(mut v) = self.vm_fast.lock() {
+            *v = None;
+        }
+        warn!(%reason, "VM exited unexpectedly");
+        self.teardown(r, false).await;
+        self.with_info(|i| i.last_error = Some(format!("VM exited: {reason}")));
+        self.set_state(EngineState::Stopped);
+    }
+
+    async fn handle_port(&self, gv: &Mutex<Option<Gvproxy>>, ev: PortEvent) {
+        let lan = self.config().network.expose_to_lan;
+        let host_ip = if lan { "0.0.0.0" } else { "127.0.0.1" };
+        let local = format!("{host_ip}:{}", ev.port);
+        match ev.action {
+            PortAction::Add => {
+                let exists = self.with_info(|i| {
+                    i.ports
+                        .iter()
+                        .any(|p| p.port == ev.port && p.proto == ev.proto)
+                });
+                if exists {
+                    return;
+                }
+                let result = match gv.lock().await.as_ref() {
+                    Some(g) => g.expose(&local, ev.port, ev.proto).await,
+                    None => Err(anyhow!("no network (gvproxy not running)")),
+                };
+                let error = match result {
+                    Ok(()) => {
+                        info!(%local, proto = %ev.proto, container = %ev.container_name, "port forwarded");
+                        None
+                    }
+                    Err(e) => {
+                        let msg = port_error(ev.port, &format!("{e:#}"));
+                        warn!(port = ev.port, container = %ev.container_name, error = %msg, "port forward failed");
+                        Some(msg)
+                    }
+                };
+                self.with_info(|i| {
+                    i.ports.push(ForwardedPort {
+                        proto: ev.proto,
+                        host_ip: host_ip.into(),
+                        port: ev.port,
+                        container_name: ev.container_name.clone(),
+                        container_id: ev.container_id.clone(),
+                        error,
+                    });
+                    i.ports.sort_by_key(|p| (p.port, p.proto));
+                });
+            }
+            PortAction::Remove => {
+                let removed = self.with_info(|i| {
+                    let pos = i.ports.iter().position(|p| {
+                        p.port == ev.port
+                            && p.proto == ev.proto
+                            && p.container_id == ev.container_id
+                    });
+                    pos.map(|p| i.ports.remove(p))
+                });
+                if let Some(p) = removed {
+                    if p.error.is_none() {
+                        let local = format!("{}:{}", p.host_ip, p.port);
+                        if let Some(g) = gv.lock().await.as_ref() {
+                            if let Err(e) = g.unexpose(&local, p.proto).await {
+                                debug!(error = %e, "unexpose");
+                            }
+                        }
+                        info!(%local, proto = %p.proto, "port forward removed");
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn port_error(port: u16, raw: &str) -> String {
+    if raw.contains("address already in use") {
+        format!("port {port} is already in use on this Mac")
+    } else {
+        raw.to_string()
+    }
+}
+
+fn fatal_suffix(vm: &Vm) -> String {
+    vm.fatal_message()
+        .map(|m| format!(": {m}"))
+        .unwrap_or_default()
+}
+
+fn fd_to_stream(fd: OwnedFd) -> Result<UnixStream> {
+    let std = std::os::unix::net::UnixStream::from(fd);
+    std.set_nonblocking(true)?;
+    Ok(UnixStream::from_std(std)?)
+}
+
+async fn connect_control(
+    vm: &Arc<Vm>,
+    stopped: &watch::Receiver<bool>,
+    deadline: Instant,
+) -> Result<(ControlClient, mpsc::Receiver<Event>)> {
+    loop {
+        let v = vm.clone();
+        match tokio::task::spawn_blocking(move || v.connect(CONTROL_PORT, Duration::from_secs(2)))
+            .await?
+        {
+            Ok(fd) => return Ok(ControlClient::new(fd_to_stream(fd)?)),
+            Err(e) => debug!(error = %e, "agent not listening yet"),
+        }
+        if *stopped.borrow() {
+            bail!("VM stopped during boot{}", fatal_suffix(vm));
+        }
+        if Instant::now() > deadline {
+            bail!(
+                "the guest agent did not start within {}s",
+                BOOT_TIMEOUT.as_secs()
+            );
+        }
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    }
+}
+
+/// Kernel command line: console, quiet, and the share/Rosetta parameters the
+/// guest's `sparrowed-mounts` service reads.
+pub fn kernel_cmdline(shares: &[(String, PathBuf)], rosetta: bool) -> String {
+    let mut s = String::from("console=hvc0 quiet");
+    if !shares.is_empty() {
+        let list: Vec<String> = shares
+            .iter()
+            .map(|(name, p)| format!("{name}:{}", pct_encode(&p.to_string_lossy())))
+            .collect();
+        s.push_str(" sparrowed.shares=");
+        s.push_str(&list.join(","));
+    }
+    if rosetta {
+        s.push_str(" sparrowed.rosetta=1");
+    }
+    s
+}
+
+fn pct_encode(s: &str) -> String {
+    let mut out = String::new();
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'/' | b'.' | b'_' | b'-') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+async fn event_loop(
+    engine: Arc<Engine>,
+    vm: Arc<Vm>,
+    control: Arc<StdMutex<ControlClient>>,
+    gvproxy: Arc<Mutex<Option<Gvproxy>>>,
+    mut events: mpsc::Receiver<Event>,
+    mut vm_events: mpsc::UnboundedReceiver<VmEvent>,
+    stopped: watch::Receiver<bool>,
+) {
+    loop {
+        tokio::select! {
+            ev = events.recv() => match ev {
+                Some(Event::Port(p)) => engine.handle_port(&gvproxy, p).await,
+                Some(Event::Ready { docker_version, .. }) => {
+                    engine.with_info(|i| i.docker_version = Some(docker_version));
+                }
+                Some(Event::DockerDown { reason }) => {
+                    warn!(%reason, "dockerd went away inside the guest");
+                    engine.with_info(|i| i.docker_version = None);
+                }
+                None => {
+                    if *stopped.borrow() {
+                        // VM is gone; wait for the VM event below.
+                        events = mpsc::channel(1).1;
+                        continue;
+                    }
+                    warn!("control channel closed; reconnecting to the agent");
+                    let deadline = Instant::now() + BOOT_TIMEOUT;
+                    match connect_control(&vm, &stopped, deadline).await {
+                        Ok((c, e)) => {
+                            let _ = c.call(Call::Hello {
+                                host_version: sparrowed_core::VERSION.into(),
+                                protocol: PROTOCOL_VERSION,
+                                unix_nanos: now_unix_nanos(),
+                            }, Duration::from_secs(5)).await;
+                            if let Ok(mut g) = control.lock() {
+                                *g = c;
+                            }
+                            events = e;
+                        }
+                        Err(e) => {
+                            error!(error = %e, "agent reconnect failed");
+                            events = mpsc::channel(1).1;
+                        }
+                    }
+                }
+            },
+            ev = vm_events.recv() => match ev {
+                Some(VmEvent::GuestStopped) => {
+                    tokio::spawn(engine.clone().on_vm_exit(vm.clone(), "guest powered off".into()));
+                }
+                Some(VmEvent::StoppedWithError(e)) => {
+                    tokio::spawn(engine.clone().on_vm_exit(vm.clone(), e));
+                }
+                Some(VmEvent::NetworkDisconnected(e)) => {
+                    error!(error = %e, "VM network disconnected (gvproxy exited?)");
+                    engine.with_info(|i| i.last_error = Some(format!("network disconnected: {e}")));
+                }
+                None => return,
+            },
+        }
+    }
+}
+
+/// Clock sync (every 60 s and right after the Mac wakes from sleep) and a
+/// stats poll used for status and idle detection.
+///
+/// Wake detection: `Instant` (mach_absolute_time) does not advance while the
+/// Mac sleeps but the wall clock does, so a gap between the two means we just
+/// woke up.
+async fn clock_and_stats(engine: Arc<Engine>, control: Arc<StdMutex<ControlClient>>) {
+    let mut last_mono = Instant::now();
+    let mut last_wall = SystemTime::now();
+    let mut last_sync = Instant::now();
+    let mut ticks: u64 = 0;
+    loop {
+        tokio::time::sleep(CLOCK_TICK).await;
+        ticks += 1;
+        let mono = last_mono.elapsed();
+        let wall = last_wall.elapsed().unwrap_or_default();
+        let woke = wall > mono + Duration::from_secs(2);
+        last_mono = Instant::now();
+        last_wall = SystemTime::now();
+        let Some(c) = control.lock().ok().map(|c| c.clone()) else {
+            continue;
+        };
+        if woke || last_sync.elapsed() >= CLOCK_RESYNC {
+            let call = Call::SetTime {
+                unix_nanos: now_unix_nanos(),
+                max_drift_ms: 1000,
+            };
+            match c.call(call, Duration::from_secs(5)).await {
+                Ok(Reply::SetTime { stepped, drift_ms }) => {
+                    if stepped || woke {
+                        info!(woke, stepped, drift_ms, "guest clock sync");
+                    }
+                }
+                Ok(other) => debug!(?other, "unexpected set_time reply"),
+                Err(e) => debug!(error = %e, "set_time failed"),
+            }
+            last_sync = Instant::now();
+        }
+        if ticks % 2 == 0 {
+            if let Ok(Reply::Stats(s)) = c.call(Call::Stats, Duration::from_secs(5)).await {
+                if s.running_containers > 0 {
+                    engine.touch();
+                }
+                engine.with_info(|i| i.stats = Some(s));
+            }
+        }
+    }
+}
+
+/// Stop the VM after `vm.idle_stop` with no running containers and no API
+/// connections.
+pub async fn idle_watch(engine: Arc<Engine>) {
+    loop {
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        let limit = engine.config().vm.idle_stop;
+        if limit.is_zero() || engine.state() != EngineState::Running {
+            continue;
+        }
+        let running = engine
+            .with_info(|i| i.stats.as_ref().map(|s| s.running_containers))
+            .unwrap_or(1);
+        if running == 0 && engine.api_connections() == 0 && engine.idle_for() >= limit {
+            info!(idle_s = engine.idle_for().as_secs(), "idle stop");
+            if let Err(e) = engine.stop().await {
+                warn!(error = %e, "idle stop failed");
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cmdline_encodes_shares() {
+        let shares = vec![
+            ("s0".to_string(), PathBuf::from("/Users/me")),
+            ("s1".to_string(), PathBuf::from("/Volumes/My Disk,2")),
+        ];
+        assert_eq!(
+            kernel_cmdline(&shares, true),
+            "console=hvc0 quiet sparrowed.shares=s0:/Users/me,s1:/Volumes/My%20Disk%2C2 sparrowed.rosetta=1"
+        );
+        assert_eq!(kernel_cmdline(&[], false), "console=hvc0 quiet");
+    }
+
+    #[test]
+    fn port_errors_are_friendly() {
+        assert_eq!(
+            port_error(
+                8080,
+                "listen tcp 127.0.0.1:8080: bind: address already in use"
+            ),
+            "port 8080 is already in use on this Mac"
+        );
+    }
+}

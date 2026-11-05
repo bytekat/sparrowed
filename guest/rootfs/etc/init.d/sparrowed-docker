@@ -2,14 +2,20 @@
 # Upstream static dockerd; it starts and supervises its own containerd.
 description="Docker Engine"
 supervisor=supervise-daemon
-command=/usr/local/bin/dockerd
+command=/usr/bin/dockerd
 command_args="--config-file /etc/docker/daemon.json"
 output_log=/var/log/docker.log
 error_log=/var/log/docker.log
 respawn_delay=2
 respawn_max=5
 rc_ulimit="-n 1048576 -u unlimited"
-export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+start_pre() {
+	# dockerd finds containerd, runc and docker-init on PATH.
+	modprobe br_netfilter 2>/dev/null
+	sysctl -q -w net.bridge.bridge-nf-call-iptables=1 net.bridge.bridge-nf-call-ip6tables=1 2>/dev/null
+	return 0
+}
 
 depend() {
 	need sysfs cgroups

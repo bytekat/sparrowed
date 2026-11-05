@@ -146,12 +146,12 @@ echo "$DOCKER_ENGINE_SHA256  $WORK/docker.tgz" | sha256sum -c - >/dev/null || di
 mkdir -p "$WORK/docker"
 tar -xzf "$WORK/docker.tgz" -C "$WORK"
 for b in dockerd containerd containerd-shim-runc-v2 runc docker-init docker-proxy; do
-	install -m 0755 "$WORK/docker/$b" "$ROOT/usr/local/bin/$b"
+	install -m 0755 "$WORK/docker/$b" "$ROOT/usr/bin/$b"
 done
 
 log "sparrowed-agent"
-install -m 0755 "$AGENT" "$ROOT/usr/local/bin/sparrowed-agent"
-file "$ROOT/usr/local/bin/sparrowed-agent" | grep -q 'statically linked' || die "agent must be a static binary"
+install -m 0755 "$AGENT" "$ROOT/usr/bin/sparrowed-agent"
+file "$ROOT/usr/bin/sparrowed-agent" | grep -q 'statically linked' || die "agent must be a static binary"
 
 log "overlay files and services"
 cp -a "$SRC/guest/rootfs/." "$ROOT/"
@@ -171,7 +171,7 @@ enable boot modules sysctl hostname sparrowed-agent sparrowed-swap sparrowed-net
 enable default sparrowed-docker
 mkdir -p "$ROOT/etc/runlevels/shutdown" "$ROOT/etc/runlevels/nonetwork"
 # Never let anything wipe /tmp: it may be the Mac's /private/tmp (virtiofs).
-rm -f "$ROOT/etc/init.d/bootmisc"
+rm -f "$ROOT/etc/init.d/bootmisc" "$ROOT/etc/init.d/hwdrivers" "$ROOT/etc/init.d/machine-id"
 
 cat >"$ROOT/etc/sparrowed-release" <<EOF
 GUEST_VERSION=$GUEST_VERSION

@@ -2,7 +2,7 @@
 # sparrowed-agent: vsock control channel (6000) and Docker API bridge (6001).
 description="sparrowed host<->guest agent"
 supervisor=supervise-daemon
-command=/usr/local/bin/sparrowed-agent
+command=/usr/bin/sparrowed-agent
 output_log=/var/log/sparrowed-agent.log
 error_log=/var/log/sparrowed-agent.log
 respawn_delay=1

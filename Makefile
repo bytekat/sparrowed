@@ -119,3 +119,10 @@ scan: sbom
 clean:
 	cargo clean
 	rm -rf build
+
+# Boot the freshly built guest image with the sparrowed-vm example (M1 bring-up).
+boot-example:
+	cargo build -p sparrowed-vm --example boot
+	codesign -s - --force --entitlements $(ENTITLEMENTS) target/debug/examples/boot
+	mkdir -p build/vm
+	./target/debug/examples/boot build/guest build/vm/data.img build/vm/console.log
