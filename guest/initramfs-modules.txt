@@ -1,0 +1,8 @@
+# Loaded by the initramfs, in this order (dependencies first).
+virtio_blk
+erofs
+crc16
+mbcache
+jbd2
+ext4
+overlay

@@ -1,0 +1,17 @@
+#!/sbin/openrc-run
+# Upstream static dockerd; it starts and supervises its own containerd.
+description="Docker Engine"
+supervisor=supervise-daemon
+command=/usr/local/bin/dockerd
+command_args="--config-file /etc/docker/daemon.json"
+output_log=/var/log/docker.log
+error_log=/var/log/docker.log
+respawn_delay=2
+respawn_max=5
+rc_ulimit="-n 1048576 -u unlimited"
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+depend() {
+	need sysfs cgroups
+	after sparrowed-mounts sparrowed-net sparrowed-swap sysctl modules
+}

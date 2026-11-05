@@ -1,0 +1,9 @@
+# Recorded "not affected" decisions for scanner findings (grype, cargo-audit).
+# Each entry expires; an expired entry fails the scan until it is re-reviewed.
+#
+# [[finding]]
+# component = "linux-virt"
+# id = "CVE-2026-0000"
+# reason = "driver not built / not reachable: VM exposes only virtio devices"
+# reviewer = "bytekat"
+# expires = "2027-02-01"

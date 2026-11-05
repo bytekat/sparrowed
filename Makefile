@@ -1,0 +1,121 @@
+# sparrowed — developer entry points. Keep in sync with CLAUDE.md "Commands".
+#
+#   make build        host crates (debug) + ad-hoc codesign sparrowedd
+#   make release      host crates (release) + codesign
+#   make agent        cross-compile sparrowed-agent (aarch64-unknown-linux-musl)
+#   make guest        build kernel Image, initramfs, root.erofs (needs a Linux container runtime)
+#   make lock-guest   re-resolve exact Alpine package versions into components.lock.toml
+#   make fetch-guest  download a CI-built guest image instead of building it
+#   make host-tools   download gvproxy + docker CLI tools (pinned) into build/host-tools
+#   make install-dev  install the dev build into ~/.sparrowed (bin, image slot)
+#   make test         unit tests
+#   make lint         fmt, clippy -D warnings, cargo-deny, cargo-audit, lockfile pin check
+#   make e2e          Mac-only end-to-end suite (boots the VM)
+#   make sbom scan    syft SBOM + grype scan of guest image and bundled binaries
+
+SHELL := /bin/bash
+.SHELLFLAGS := -eu -o pipefail -c
+
+PROFILE ?= debug
+CARGO_PROFILE_FLAG := $(if $(filter release,$(PROFILE)),--release,)
+TARGET_DIR := target/$(PROFILE)
+AGENT_TARGET := aarch64-unknown-linux-musl
+AGENT_BIN := target/$(AGENT_TARGET)/release-agent/sparrowed-agent
+ENTITLEMENTS := entitlements/sparrowedd.entitlements
+GUEST_VERSION ?= $(shell cat guest/VERSION)
+# Container CLI used for `make guest` (docker, or sparrowed's own docker from M2 on).
+CONTAINER ?= docker
+CONTAINER_CONTEXT ?=
+CTR := $(CONTAINER) $(if $(CONTAINER_CONTEXT),--context $(CONTAINER_CONTEXT),)
+
+.PHONY: build release codesign agent guest lock-guest fetch-guest host-tools install-dev \
+        test lint e2e sbom scan clean lock-env
+
+build:
+	cargo build $(CARGO_PROFILE_FLAG) -p sparrowedd -p sparrowed-cli
+	$(MAKE) codesign PROFILE=$(PROFILE)
+
+release:
+	$(MAKE) build PROFILE=release
+
+# sparrowedd needs com.apple.security.virtualization; never ship it unsigned.
+codesign:
+	codesign -s - --force --entitlements $(ENTITLEMENTS) $(TARGET_DIR)/sparrowedd
+	@codesign -d --entitlements - $(TARGET_DIR)/sparrowedd 2>/dev/null | grep -q com.apple.security.virtualization \
+		&& echo "codesign: $(TARGET_DIR)/sparrowedd has the virtualization entitlement"
+
+agent:
+	cargo zigbuild --target $(AGENT_TARGET) -p sparrowed-agent --profile release-agent
+
+build/lock.env: components.lock.toml
+	@mkdir -p build
+	cargo xtask lock-env > $@
+
+lock-env: build/lock.env
+
+lock-guest: build/lock.env
+	$(CTR) run --rm --platform linux/arm64 -v "$(CURDIR):/src" \
+		"$$(cargo xtask lock-get build_image.image)" sh /src/guest/resolve.sh > build/alpine-packages.txt
+	cargo xtask set-alpine-packages build/alpine-packages.txt
+	$(MAKE) build/lock.env
+
+guest: agent build/lock.env
+	$(CTR) run --rm --platform linux/arm64 -v "$(CURDIR):/src" \
+		-e GUEST_VERSION=$(GUEST_VERSION) -e KEEP_ROOTFS=$(KEEP_ROOTFS) \
+		"$$(cargo xtask lock-get build_image.image)" sh /src/guest/build.sh
+	@cat build/guest/manifest.json
+
+# Negative test for the kernel feature check: it must fail on a config with a
+# required option removed.
+check-kernel-selftest:
+	@test -f build/guest/kernel.config || { echo "run 'make guest' first"; exit 1; }
+	sh guest/check-kernel.sh build/guest/kernel.config
+	@sed 's/^CONFIG_VIRTIO_VSOCKETS=.*/# CONFIG_VIRTIO_VSOCKETS is not set/' build/guest/kernel.config > build/kernel.config.broken
+	@if sh guest/check-kernel.sh build/kernel.config.broken; then \
+		echo "check-kernel accepted a kernel without vsock"; exit 1; \
+	else echo "check-kernel correctly rejected a kernel without vsock"; fi
+
+fetch-guest:
+	@echo "fetch-guest: download the CI artifact 'guest-image' for the current commit:"
+	gh run download --repo bytekat/sparrowed --name guest-image --dir build/guest
+
+host-tools: build/lock.env
+	@mkdir -p build/host-tools
+	cargo xtask fetch gvproxy build/host-tools/gvproxy
+	cargo xtask fetch docker_cli build/host-tools/docker-cli.tgz
+	tar -xzf build/host-tools/docker-cli.tgz -C build/host-tools --strip-components 1 docker/docker
+	cargo xtask fetch docker_compose build/host-tools/docker-compose
+	cargo xtask fetch docker_buildx build/host-tools/docker-buildx
+	cargo xtask fetch docker_credential_osxkeychain build/host-tools/docker-credential-osxkeychain
+	chmod +x build/host-tools/gvproxy build/host-tools/docker build/host-tools/docker-compose \
+		build/host-tools/docker-buildx build/host-tools/docker-credential-osxkeychain
+	rm -f build/host-tools/docker-cli.tgz
+
+# Install the dev build into $SPARROWED_HOME (default ~/.sparrowed): binaries,
+# host tools and the freshly built guest image as slot $(GUEST_VERSION).
+install-dev: build host-tools
+	./tests/e2e/install-dev.sh "$(TARGET_DIR)" "$(GUEST_VERSION)"
+
+test:
+	cargo test --workspace
+
+lint:
+	cargo fmt --all --check
+	cargo clippy --workspace --all-targets -- -D warnings
+	cargo clippy -p sparrowed-agent --target $(AGENT_TARGET) -- -D warnings
+	cargo deny check
+	cargo audit
+	cargo xtask check-pins
+
+e2e:
+	./tests/e2e/run.sh
+
+sbom:
+	./release/sbom.sh
+
+scan: sbom
+	./release/scan.sh
+
+clean:
+	cargo clean
+	rm -rf build

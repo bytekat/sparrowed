@@ -1,0 +1,68 @@
+#!/sbin/openrc-run
+# Shared folders (virtiofs) at the same absolute paths as on the Mac, and the
+# Rosetta binfmt handler. Parameters come from the kernel command line:
+#   sparrowed.shares=<tag>:<urlencoded path>,...   sparrowed.rosetta=1
+description="sparrowed shared folders and Rosetta"
+
+depend() {
+	need modules
+	before sparrowed-docker
+}
+
+urldecode() {
+	printf '%b' "$(echo "$1" | sed 's/%\([0-9A-Fa-f][0-9A-Fa-f]\)/\\x\1/g')"
+}
+
+start() {
+	shares=
+	rosetta=
+	for kv in $(cat /proc/cmdline); do
+		case "$kv" in
+		sparrowed.shares=*) shares=${kv#*=} ;;
+		sparrowed.rosetta=1) rosetta=1 ;;
+		esac
+	done
+
+	if [ -n "$shares" ]; then
+		ebegin "Mounting shared folders"
+		modprobe virtiofs 2>/dev/null
+		mkdir -p /run/sparrowed/shares
+		rc=0
+		mount -t virtiofs sparrowed-shares /run/sparrowed/shares || rc=1
+		oldifs=$IFS
+		IFS=,
+		for s in $shares; do
+			IFS=$oldifs
+			name=${s%%:*}
+			path=$(urldecode "${s#*:}")
+			mkdir -p "$path" && mount --bind "/run/sparrowed/shares/$name" "$path" || rc=1
+			# macOS paths under /private are also visible without the prefix
+			# (/tmp, /var/folders), and Docker clients pass them that way.
+			case "$path" in
+			/private/*)
+				alias=${path#/private}
+				mkdir -p "$alias" && mount --bind "/run/sparrowed/shares/$name" "$alias" || rc=1
+				;;
+			esac
+			IFS=,
+		done
+		IFS=$oldifs
+		eend $rc
+	fi
+
+	if [ -n "$rosetta" ]; then
+		ebegin "Enabling Rosetta for linux/amd64"
+		modprobe binfmt_misc 2>/dev/null
+		mkdir -p /run/rosetta
+		mountpoint -q /proc/sys/fs/binfmt_misc || mount -t binfmt_misc binfmt_misc /proc/sys/fs/binfmt_misc
+		if mount -t virtiofs rosetta /run/rosetta && [ -x /run/rosetta/rosetta ]; then
+			[ -e /proc/sys/fs/binfmt_misc/rosetta ] ||
+				echo ':rosetta:M::\x7fELF\x02\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x02\x00\x3e\x00:\xff\xff\xff\xff\xff\xfe\xfe\x00\xff\xff\xff\xff\xff\xff\xff\xff\xfe\xff\xff\xff:/run/rosetta/rosetta:CF' \
+					>/proc/sys/fs/binfmt_misc/register
+			eend $?
+		else
+			eend 1 "Rosetta share not available"
+		fi
+	fi
+	return 0
+}

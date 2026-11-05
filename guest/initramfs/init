@@ -1,0 +1,86 @@
+#!/bin/busybox sh
+# sparrowed initramfs.
+#
+# 1. load the virtio/filesystem modules the kernel builds as modules
+# 2. mount the read-only EROFS root (vda) under a tmpfs overlay, so the image
+#    itself is never modified and every change is gone at shutdown
+# 3. mount the ext4 data disk (vdb), formatting it only if it is completely blank
+# 4. switch_root into OpenRC
+#
+# Any failure powers the VM off; sparrowedd reports the reason from console.log.
+
+/bin/busybox mkdir -p /proc /sys /dev /bin /sbin /usr/bin /usr/sbin
+/bin/busybox --install -s
+export PATH=/sbin:/bin:/usr/sbin:/usr/bin
+
+mount -t proc -o nosuid,nodev,noexec proc /proc
+mount -t sysfs -o nosuid,nodev,noexec sysfs /sys
+mount -t devtmpfs -o nosuid,mode=0755 devtmpfs /dev
+
+log() { echo "sparrowed-initramfs: $*"; }
+fail() {
+	log "FATAL: $*"
+	sleep 1
+	poweroff -f
+}
+
+cmdline_arg() {
+	for kv in $(cat /proc/cmdline); do
+		case "$kv" in "$1="*) echo "${kv#*=}"; return 0 ;; esac
+	done
+	return 1
+}
+
+while read -r m; do
+	case "$m" in '' | '#'*) continue ;; esac
+	insmod "/lib/modules/$m.ko" 2>/dev/null || fail "cannot load module $m"
+done </etc/initramfs-modules
+
+wait_for_block() {
+	i=0
+	while [ ! -b "$1" ]; do
+		i=$((i + 1))
+		[ $i -gt 300 ] && return 1
+		usleep 10000
+	done
+}
+
+wait_for_block /dev/vda || fail "root disk /dev/vda did not appear"
+
+mkdir -p /lower /upper /newroot
+mount -t erofs -o ro /dev/vda /lower || fail "cannot mount root image (EROFS) from /dev/vda"
+mount -t tmpfs -o mode=0755,size=50% tmpfs /upper || fail "cannot mount tmpfs for root overlay"
+mkdir -p /upper/data /upper/work
+mount -t overlay overlay -o lowerdir=/lower,upperdir=/upper/data,workdir=/upper/work /newroot ||
+	fail "cannot mount root overlay"
+
+# Data disk: never format anything that is not entirely blank.
+data_dev=$(cmdline_arg sparrowed.data || echo /dev/vdb)
+if wait_for_block "$data_dev"; then
+	mkdir -p /newroot/mnt/data
+	if ! mount -t ext4 -o noatime "$data_dev" /newroot/mnt/data 2>/dev/null; then
+		nonzero=$(dd if="$data_dev" bs=1048576 count=4 2>/dev/null | tr -d '\000' | head -c 1 | wc -c)
+		if [ "$nonzero" -ne 0 ]; then
+			fail "data disk $data_dev is not ext4 and not blank; refusing to format it (use 'sparrowed reset')"
+		fi
+		log "formatting blank data disk $data_dev"
+		mount --bind /dev /newroot/dev
+		chroot /newroot /sbin/mkfs.ext4 -q -F -L sparrowed-data -m 0 \
+			-E lazy_itable_init=1,lazy_journal_init=1,nodiscard "$data_dev" ||
+			fail "mkfs.ext4 on $data_dev failed"
+		umount /newroot/dev
+		mount -t ext4 -o noatime "$data_dev" /newroot/mnt/data || fail "cannot mount data disk after formatting"
+	fi
+	for d in docker containerd sparrowed; do
+		mkdir -p "/newroot/mnt/data/$d" "/newroot/var/lib/$d"
+		mount --bind "/newroot/mnt/data/$d" "/newroot/var/lib/$d"
+	done
+else
+	log "no data disk; Docker state will not persist"
+fi
+
+mount --move /dev /newroot/dev
+mount --move /sys /newroot/sys
+mount --move /proc /newroot/proc
+
+exec switch_root /newroot /sbin/init

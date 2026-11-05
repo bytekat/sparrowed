@@ -1,0 +1,21 @@
+//! Shared building blocks for the sparrowed host programs: configuration with
+//! host-sized defaults, the `~/.sparrowed` layout, logging setup and a few
+//! small parsers.
+
+pub mod config;
+pub mod host;
+pub mod logging;
+pub mod paths;
+pub mod units;
+
+pub use config::Config;
+pub use paths::Paths;
+
+/// Version of the host programs (daemon, CLI), from Cargo.
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// Name of the Docker CLI context `sparrowed setup` creates.
+pub const DOCKER_CONTEXT: &str = "sparrowed";
+
+/// launchd label of the daemon's LaunchAgent.
+pub const LAUNCHD_LABEL: &str = "dev.sparrowed.sparrowedd";

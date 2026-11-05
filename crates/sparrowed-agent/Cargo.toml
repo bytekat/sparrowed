@@ -1,0 +1,23 @@
+[package]
+name = "sparrowed-agent"
+description = "sparrowed guest agent: vsock control channel and Docker API bridge (aarch64-unknown-linux-musl)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+sparrowed-proto.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std", "env-filter"] }
+tokio = { version = "1", features = ["rt", "macros", "net", "io-util", "time", "sync", "process"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+tokio-vsock = "0.7"
+nix = { version = "0.31", features = ["time", "fs"] }
+
+[lints]
+workspace = true

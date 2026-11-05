@@ -1,0 +1,33 @@
+# Unit tests, lint and builds on every PR and push. VM-dependent tests cannot
+# run here (GitHub's arm64 macOS runners have no nested virtualization); they
+# run locally via `make e2e`.
+name: ci
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  macos:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-unknown-linux-musl
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: brew install zig cargo-zigbuild cargo-deny cargo-audit
+      - run: make lint
+      - run: make test
+      - run: make build PROFILE=release
+      - run: make agent
+  linux:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      # Platform-independent crates (protocol, config, agent logic, updater).
+      - run: cargo test -p sparrowed-proto -p sparrowed-core -p sparrowed-agent -p sparrowed-update -p xtask

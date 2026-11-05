@@ -1,0 +1,6 @@
+# sparrowed guest: OpenRC under BusyBox init. No getty anywhere: the only
+# console is the host's write-only log file.
+::sysinit:/sbin/openrc sysinit
+::sysinit:/sbin/openrc boot
+::wait:/sbin/openrc default
+::shutdown:/sbin/openrc shutdown

@@ -1,0 +1,23 @@
+#!/sbin/openrc-run
+# zram swap: 25% of guest RAM, zstd.
+description="zram swap"
+
+depend() {
+	need modules
+}
+
+start() {
+	ebegin "Enabling zram swap"
+	modprobe zram num_devices=1 2>/dev/null
+	mem_kb=$(awk '/^MemTotal:/{print $2}' /proc/meminfo)
+	echo zstd >/sys/block/zram0/comp_algorithm 2>/dev/null
+	echo $((mem_kb / 4 * 1024)) >/sys/block/zram0/disksize &&
+		mkswap /dev/zram0 >/dev/null &&
+		swapon -p 100 /dev/zram0
+	eend $?
+}
+
+stop() {
+	swapoff /dev/zram0 2>/dev/null
+	return 0
+}

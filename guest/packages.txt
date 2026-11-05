@@ -1,0 +1,18 @@
+# Alpine packages installed into the guest root filesystem (names only).
+# Exact versions of these and of every dependency live in
+# components.lock.toml [alpine.packages]; regenerate with `make lock-guest`.
+alpine-baselayout
+busybox
+busybox-binsh
+musl
+openrc
+e2fsprogs
+iptables
+ca-certificates
+kmod
+procps-ng
+xz
+# The kernel (linux-virt) is NOT installed into the root filesystem: its
+# package depends on mkinitfs -> apk-tools. build.sh installs it into a scratch
+# root and copies the Image and the pruned module set. Its version is pinned in
+# components.lock.toml [alpine.kernel].

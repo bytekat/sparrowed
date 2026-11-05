@@ -1,0 +1,69 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/sparrowed-core",
+    "crates/sparrowed-proto",
+    "crates/sparrowed-vm",
+    "crates/sparrowed-update",
+    "crates/sparrowedd",
+    "crates/sparrowed-cli",
+    "crates/sparrowed-agent",
+    "xtask",
+]
+# The Tauri menu-bar app lives in app/ and has its own workspace so that a plain
+# `cargo build --workspace` stays light on an 8 GB Mac.
+exclude = ["app"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+repository = "https://github.com/bytekat/sparrowed"
+rust-version = "1.85"
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+
+[workspace.dependencies]
+sparrowed-core = { path = "crates/sparrowed-core", version = "0.1.0" }
+sparrowed-proto = { path = "crates/sparrowed-proto", version = "0.1.0" }
+sparrowed-vm = { path = "crates/sparrowed-vm", version = "0.1.0" }
+sparrowed-update = { path = "crates/sparrowed-update", version = "0.1.0" }
+
+anyhow = "1"
+thiserror = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "json"] }
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros", "net", "io-util", "time", "sync", "signal", "fs", "process"] }
+hyper = { version = "1", features = ["http1", "server", "client"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+http-body-util = "0.1"
+clap = { version = "4", features = ["derive"] }
+libc = "0.2"
+jiff = { version = "0.2", features = ["serde"] }
+semver = "1"
+sha2 = "0.10"
+hex = "0.4"
+minisign-verify = "0.3"
+tempfile = "3"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 4
+strip = "symbols"
+panic = "abort"
+
+# Small, fast-starting guest agent.
+[profile.release-agent]
+inherits = "release"
+opt-level = "s"
+lto = "fat"
+codegen-units = 1

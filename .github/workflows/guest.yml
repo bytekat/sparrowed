@@ -1,0 +1,35 @@
+# Build the guest image on native arm64 Linux and smoke-test it in QEMU.
+name: guest
+on:
+  push:
+    branches: [main]
+    paths: [guest/**, components.lock.toml, crates/sparrowed-agent/**, crates/sparrowed-proto/**]
+  pull_request:
+    paths: [guest/**, components.lock.toml, crates/sparrowed-agent/**, crates/sparrowed-proto/**]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-unknown-linux-musl
+      - uses: Swatinem/rust-cache@v2
+      - run: sudo apt-get update && sudo apt-get install -y musl-tools qemu-system-arm
+      # Native musl build on arm64 Linux; no zig needed.
+      - run: cargo build -p sparrowed-agent --target aarch64-unknown-linux-musl --profile release-agent
+      - run: make build/lock.env guest
+      - run: make check-kernel-selftest
+      - run: ./tests/smoke/qemu-smoke.sh build/guest
+      - uses: actions/upload-artifact@v4
+        with:
+          name: guest-image
+          path: |
+            build/guest/Image
+            build/guest/initramfs
+            build/guest/root.erofs
+            build/guest/manifest.json
+            build/guest/kernel.config

@@ -1,0 +1,321 @@
+//! `cargo xtask <cmd>`: build helpers that keep every third-party version in
+//! `components.lock.toml`.
+//!
+//! * `lock-env`                 print `KEY='value'` shell lines for the whole lockfile
+//! * `lock-get <dotted.key>`    print one value
+//! * `fetch <component> <dest>` download `<component>.url`, verify `<component>.sha256`
+//! * `sha256 <file>`            print a file's sha256
+//! * `set-alpine-packages <file>` replace the generated `[alpine.packages]` block
+//!   with `name=version` lines from `<file>`
+//! * `check-pins`               fail if artifact URLs/versions appear outside the lockfile
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use anyhow::{bail, Context, Result};
+use sha2::{Digest, Sha256};
+
+const LOCKFILE: &str = "components.lock.toml";
+const BEGIN_PKGS: &str = "# BEGIN generated alpine.packages";
+const END_PKGS: &str = "# END generated alpine.packages";
+
+fn main() -> Result<()> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let root = repo_root()?;
+    match args
+        .iter()
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .as_slice()
+    {
+        ["lock-env"] => {
+            let lock = load_lock(&root)?;
+            for (k, v) in flatten(&lock) {
+                println!("{k}={}", shell_quote(&v));
+            }
+        }
+        ["lock-get", key] => {
+            let lock = load_lock(&root)?;
+            println!("{}", lookup(&lock, key)?);
+        }
+        ["fetch", component, dest] => {
+            let lock = load_lock(&root)?;
+            let url = lookup(&lock, &format!("{component}.url"))?;
+            let sha = lookup(&lock, &format!("{component}.sha256"))?;
+            fetch(&root, &url, &sha, Path::new(dest))?;
+        }
+        ["sha256", file] => println!("{}", sha256_file(Path::new(file))?),
+        ["set-alpine-packages", file] => set_alpine_packages(&root, Path::new(file))?,
+        ["check-pins"] => check_pins(&root)?,
+        _ => bail!(
+            "usage: xtask lock-env | lock-get <key> | fetch <component> <dest> | sha256 <file> \
+             | set-alpine-packages <file> | check-pins"
+        ),
+    }
+    Ok(())
+}
+
+fn repo_root() -> Result<PathBuf> {
+    let here = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let root = here
+        .parent()
+        .context("xtask has no parent dir")?
+        .to_path_buf();
+    Ok(root)
+}
+
+fn load_lock(root: &Path) -> Result<toml::Table> {
+    let p = root.join(LOCKFILE);
+    let s = fs::read_to_string(&p).with_context(|| format!("reading {}", p.display()))?;
+    s.parse::<toml::Table>()
+        .with_context(|| format!("parsing {}", p.display()))
+}
+
+/// Flatten to `SECTION_SUB_KEY -> value`. Arrays join with spaces; the
+/// `alpine.packages` table becomes `ALPINE_PACKAGES='a=1 b=2'`.
+fn flatten(t: &toml::Table) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    fn walk(prefix: &str, v: &toml::Value, out: &mut BTreeMap<String, String>) {
+        let key = prefix.replace(['.', '-'], "_").to_ascii_uppercase();
+        match v {
+            toml::Value::Table(t) if prefix.ends_with("packages") => {
+                let s = t
+                    .iter()
+                    .map(|(k, v)| format!("{k}={}", scalar(v)))
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                out.insert(key, s);
+            }
+            toml::Value::Table(t) => {
+                for (k, v) in t {
+                    let p = if prefix.is_empty() {
+                        k.clone()
+                    } else {
+                        format!("{prefix}.{k}")
+                    };
+                    walk(&p, v, out);
+                }
+            }
+            toml::Value::Array(a) => {
+                out.insert(key, a.iter().map(scalar).collect::<Vec<_>>().join(" "));
+            }
+            other => {
+                out.insert(key, scalar(other));
+            }
+        }
+    }
+    for (k, v) in t {
+        walk(k, v, &mut out);
+    }
+    out
+}
+
+fn scalar(v: &toml::Value) -> String {
+    match v {
+        toml::Value::String(s) => s.clone(),
+        other => other.to_string(),
+    }
+}
+
+fn lookup(t: &toml::Table, key: &str) -> Result<String> {
+    let mut cur: &toml::Value = t
+        .get(key.split('.').next().unwrap_or_default())
+        .with_context(|| format!("{key} not in {LOCKFILE}"))?;
+    for part in key.split('.').skip(1) {
+        cur = cur
+            .get(part)
+            .with_context(|| format!("{key} not in {LOCKFILE}"))?;
+    }
+    Ok(scalar(cur))
+}
+
+fn shell_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+pub fn sha256_file(p: &Path) -> Result<String> {
+    let mut f = fs::File::open(p).with_context(|| format!("opening {}", p.display()))?;
+    let mut h = Sha256::new();
+    let mut buf = vec![0u8; 1 << 20];
+    loop {
+        let n = f.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        h.update(&buf[..n]);
+    }
+    Ok(hex::encode(h.finalize()))
+}
+
+/// Download into `build/cache/<sha256>` once, verify, then copy to `dest`.
+fn fetch(root: &Path, url: &str, sha: &str, dest: &Path) -> Result<()> {
+    if sha.len() != 64 || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
+        bail!("lockfile sha256 for {url} is not a hex sha256: {sha:?}");
+    }
+    let cache = root.join("build/cache");
+    fs::create_dir_all(&cache)?;
+    let cached = cache.join(sha);
+    if !cached.exists() || sha256_file(&cached)? != sha {
+        let part = cache.join(format!("{sha}.part"));
+        eprintln!("fetch {url}");
+        let st = Command::new("curl")
+            .args(["-fL", "--retry", "3", "--proto", "=https", "-sS", "-o"])
+            .arg(&part)
+            .arg(url)
+            .status()
+            .context("running curl")?;
+        if !st.success() {
+            bail!("download failed: {url}");
+        }
+        let got = sha256_file(&part)?;
+        if got != sha {
+            let _ = fs::remove_file(&part);
+            bail!("sha256 mismatch for {url}: lockfile {sha}, downloaded {got}");
+        }
+        fs::rename(&part, &cached)?;
+    }
+    if let Some(parent) = dest.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    fs::copy(&cached, dest).with_context(|| format!("copying to {}", dest.display()))?;
+    Ok(())
+}
+
+fn set_alpine_packages(root: &Path, list: &Path) -> Result<()> {
+    let mut pkgs = BTreeMap::new();
+    let mut kernel = None;
+    for line in fs::read_to_string(list)?.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let (n, v) = line
+            .split_once('=')
+            .with_context(|| format!("bad package line {line:?}"))?;
+        if let Some(k) = n.strip_prefix("kernel:") {
+            kernel = Some((k.to_string(), v.to_string()));
+        } else {
+            pkgs.insert(n.to_string(), v.to_string());
+        }
+    }
+    if pkgs.is_empty() {
+        bail!("no packages in {}", list.display());
+    }
+    let (kpkg, kver) = kernel.context("resolver output has no kernel:<pkg>=<version> line")?;
+    let p = root.join(LOCKFILE);
+    let text = fs::read_to_string(&p)?;
+    let (head, rest) = text
+        .split_once(BEGIN_PKGS)
+        .context("lockfile has no BEGIN alpine.packages marker")?;
+    let (_, tail) = rest
+        .split_once(END_PKGS)
+        .context("lockfile has no END alpine.packages marker")?;
+    let mut block =
+        format!("{BEGIN_PKGS} (make lock-guest; do not edit by hand)\n[alpine.packages]\n");
+    for (n, v) in &pkgs {
+        block.push_str(&format!("{} = \"{v}\"\n", toml_key(n)));
+    }
+    block.push_str(&format!(
+        "\n[alpine.kernel]\npackage = \"{kpkg}\"\nversion = \"{kver}\"\n"
+    ));
+    let new = format!("{head}{block}{END_PKGS}{tail}");
+    new.parse::<toml::Table>()
+        .context("generated lockfile does not parse")?;
+    fs::write(&p, new)?;
+    eprintln!("wrote {} packages to {LOCKFILE}", pkgs.len());
+    Ok(())
+}
+
+fn toml_key(k: &str) -> String {
+    if k.chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        k.to_string()
+    } else {
+        format!("\"{k}\"")
+    }
+}
+
+/// Guard the "versions only in the lockfile" rule: artifact download hosts
+/// and pinned-version strings must not appear in tracked source files.
+fn check_pins(root: &Path) -> Result<()> {
+    let needles = [
+        "download.docker.com",
+        "dl-cdn.alpinelinux.org",
+        "github.com/containers/gvisor-tap-vsock/releases",
+        "github.com/docker/compose/releases",
+        "github.com/docker/buildx/releases",
+        "github.com/docker/docker-credential-helpers/releases",
+    ];
+    let out = Command::new("git")
+        .args(["ls-files", "-co", "--exclude-standard"])
+        .current_dir(root)
+        .output()
+        .context("git ls-files")?;
+    let mut bad = Vec::new();
+    for f in String::from_utf8_lossy(&out.stdout).lines() {
+        if f == LOCKFILE || f.starts_with("docs/") || f.ends_with(".md") || f == "xtask/src/main.rs"
+        {
+            continue;
+        }
+        let Ok(body) = fs::read_to_string(root.join(f)) else {
+            continue;
+        };
+        for n in needles {
+            if body.contains(n) {
+                bad.push(format!("{f}: contains {n:?}"));
+            }
+        }
+    }
+    if !bad.is_empty() {
+        bail!(
+            "third-party artifact references outside {LOCKFILE}:\n  {}",
+            bad.join("\n  ")
+        );
+    }
+    eprintln!("check-pins: ok");
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn flatten_and_lookup() {
+        let t: toml::Table = r#"
+            schema = 1
+            [alpine]
+            branch = "3.24"
+            minirootfs = { url = "https://x/y.tgz", sha256 = "ab" }
+            [alpine.packages]
+            busybox = "1.37.0-r31"
+            linux-virt = "6.18.60-r0"
+            [docker_engine]
+            version = "29.0.0"
+        "#
+        .parse()
+        .unwrap();
+        let f = flatten(&t);
+        assert_eq!(f["ALPINE_BRANCH"], "3.24");
+        assert_eq!(f["ALPINE_MINIROOTFS_URL"], "https://x/y.tgz");
+        assert_eq!(
+            f["ALPINE_PACKAGES"],
+            "busybox=1.37.0-r31 linux-virt=6.18.60-r0"
+        );
+        assert_eq!(f["DOCKER_ENGINE_VERSION"], "29.0.0");
+        assert_eq!(f["SCHEMA"], "1");
+        assert_eq!(lookup(&t, "alpine.minirootfs.sha256").unwrap(), "ab");
+        assert!(lookup(&t, "alpine.nope").is_err());
+    }
+
+    #[test]
+    fn quoting() {
+        assert_eq!(shell_quote("a'b"), "'a'\\''b'");
+        assert_eq!(toml_key("linux-virt"), "linux-virt");
+        assert_eq!(toml_key("so:libc.musl"), "\"so:libc.musl\"");
+    }
+}

@@ -1,0 +1,7 @@
+/target
+/app/src-tauri/target
+/app/node_modules
+/build
+/tests/keys/
+*.minisig.tmp
+.DS_Store

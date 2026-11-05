@@ -1,0 +1,31 @@
+# Kernel modules kept in the guest image (plus their modules.dep closure).
+# Everything else from linux-virt is pruned to keep the download small.
+# A line ending in "/" keeps a whole directory under kernel/.
+
+# devices
+virtio_blk
+virtio_net
+virtio_balloon
+virtio-rng
+vmw_vsock_virtio_transport
+virtiofs
+zram
+loop
+# filesystems
+erofs
+ext4
+overlay
+binfmt_misc
+# docker networking
+bridge
+br_netfilter
+veth
+dummy
+ipvlan
+macvlan
+vxlan
+tun
+net/netfilter/
+net/ipv4/netfilter/
+net/ipv6/netfilter/
+net/bridge/netfilter/
