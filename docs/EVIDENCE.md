@@ -645,3 +645,25 @@ Mitigations:
 - the daemon logs the offending bytes when it gets a bad control message.
 
 If it happens again, `console.log` and `sparrowedd.log` will show the cause.
+
+### Found after M6: Docker Desktop kept sparrowed's VM awake
+
+After the e2e run, the engine stayed up for about 4 hours despite
+`vm.idle_stop = 15m`. `lsof` showed the client: Docker Desktop's
+`com.docker.build` (`/Applications/Docker.app/Contents/MacOS/com.docker.build`).
+It watches **every** Docker context, including `sparrowed`, over long-lived
+connections with periodic traffic. Any Mac with both installed would never
+idle-stop, and the monitor could even boot a stopped VM.
+
+Fix: the proxy reads the client's PID (`LOCAL_PEERPID`) and executable path
+(`proc_pidpath`). Known background monitors (`com.docker.build`,
+`com.docker.backend`) get a 503 while the engine is stopped (they never boot
+it) and do not count as activity while it runs. After the fix, with Docker
+Desktop running:
+
+```
+started 00:40:30
+counted api_connections: 0
+00:41:37 Engine:      stopped          (idle stop idle_s=64)
+00:42:22 after 45s more: Engine:      stopped
+```

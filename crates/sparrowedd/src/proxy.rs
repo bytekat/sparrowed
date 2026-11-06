@@ -25,6 +25,15 @@ pub async fn serve(engine: Arc<Engine>, listener: UnixListener) -> Result<()> {
         };
         let engine = engine.clone();
         tokio::spawn(async move {
+            if let Some(name) = passive_client(&client) {
+                // Background monitors (e.g. Docker Desktop's build view, which
+                // watches every Docker context) must neither boot the VM nor
+                // keep it from idle-stopping.
+                if let Err(e) = handle_passive(engine, client, &name).await {
+                    debug!(error = %format!("{e:#}"), "passive docker client ended");
+                }
+                return;
+            }
             let guard = engine.conn_guard();
             let activity = Activity {
                 clock: guard.activity.clone(),
@@ -35,6 +44,35 @@ pub async fn serve(engine: Arc<Engine>, listener: UnixListener) -> Result<()> {
             }
         });
     }
+}
+
+/// Executables that poll every Docker context in the background.
+const PASSIVE_CLIENTS: &[&str] = &["com.docker.build", "com.docker.backend", "Docker Desktop"];
+
+/// The client's executable name, if it is a known background monitor.
+fn passive_client(client: &UnixStream) -> Option<String> {
+    use std::os::fd::AsRawFd;
+    let (_, exe) = sparrowed_vm::peer::peer_process(client.as_raw_fd())?;
+    let name = exe.file_name()?.to_string_lossy().into_owned();
+    PASSIVE_CLIENTS.contains(&name.as_str()).then_some(name)
+}
+
+/// Serve a background monitor only while the engine already runs, without
+/// counting it as activity.
+async fn handle_passive(engine: Arc<Engine>, mut client: UnixStream, name: &str) -> Result<()> {
+    if engine.vm().is_none() {
+        let body = serde_json::json!({ "message": "sparrowed: engine is stopped (it starts on the next docker command)" }).to_string();
+        let resp = format!(
+            "HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        let _ = client.write_all(resp.as_bytes()).await;
+        return Ok(());
+    }
+    debug!(client = %name, "passive docker client (not counted for idle)");
+    let guest = engine.docker_stream().await?;
+    splice(client, guest, None).await
 }
 
 /// Records "bytes moved" on a connection for idle accounting.

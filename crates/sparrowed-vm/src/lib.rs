@@ -106,6 +106,8 @@ pub mod limits;
 #[cfg(target_os = "macos")]
 pub mod net;
 #[cfg(target_os = "macos")]
+pub mod peer;
+#[cfg(target_os = "macos")]
 pub use imp::Vm;
 
 #[cfg(not(target_os = "macos"))]
