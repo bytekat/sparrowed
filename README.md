@@ -47,14 +47,18 @@ sparrowed uninstall                 # asks before deleting the data disk
 ```sh
 make build          # host binaries (+ ad-hoc codesign of sparrowedd with the virtualization entitlement)
 make agent          # guest agent (static musl)
+make third-party    # dockerd, containerd, runc, busybox, docker CLI, buildx, compose, gvproxy from source, with fixes
 make guest          # guest image: kernel Image, initramfs, root.erofs (needs a Linux container runtime)
 make test lint
 make install-dev    # install the dev build into ~/.sparrowed
 make e2e            # Mac-only end-to-end suite (boots VMs)
-make sbom scan      # SBOMs + vulnerability gate
+make sbom scan      # SBOMs + vulnerability gate (fails on any untriaged finding)
 ```
 
 Every third-party artifact version and sha256 lives in `components.lock.toml`.
+Upstream components whose releases still carry vulnerable libraries are built
+from their release tags with only those libraries raised to fixed versions;
+see `third_party/README.md`. The source builds need a few GB of free disk.
 
 ## License
 

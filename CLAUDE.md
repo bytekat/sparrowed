@@ -64,7 +64,8 @@ crates/sparrowed-agent    guest agent (aarch64-unknown-linux-musl, static)
 app/                  Tauri 2 menu-bar app
 guest/                image build: build.sh, check-kernel.sh, packages.txt, rootfs/
 release/              manifest generator, signing, R2 upload
-security/triage.toml  recorded "not affected" CVE decisions
+security/triage.toml  recorded "not affected" / "fixed by our patch" CVE decisions
+third_party/          source builds of upstream components with security fixes (patches/, build scripts)
 tests/e2e/            Mac-only end-to-end tests
 ```
 
@@ -73,12 +74,13 @@ tests/e2e/            Mac-only end-to-end tests
 ```
 make build          # all host crates + ad-hoc codesign sparrowedd
 make agent          # cross-compile sparrowed-agent (musl)
+make third-party    # build dockerd, containerd, runc, busybox, docker CLI, buildx, compose, gvproxy from pinned sources + fixes
 make guest          # build kernel Image, initramfs, root.erofs (needs a Linux container runtime)
 make fetch-guest    # download CI-built guest image instead
 make test           # unit tests (cargo test --workspace)
 make lint           # cargo fmt --check, clippy -D warnings, cargo-deny, cargo-audit
 make e2e            # Mac-only end-to-end suite: tests/e2e/{core,update,fresh-install,app-update}.sh
-make sbom scan      # syft SBOM + grype scan of guest image and bundled binaries
+make sbom scan      # syft SBOM + grype scan of guest image and bundled binaries (fails on any untriaged finding)
 ```
 Create these targets in M0 if they don't exist; keep this list in sync with the Makefile.
 

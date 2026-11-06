@@ -708,3 +708,106 @@ e2e summary:  PASS core · PASS update · PASS fresh-install · PASS app-update
 ```
 
 The full log is in `build/evidence/final-e2e.log`.
+
+## 6 Nov 2026: no vulnerable libraries (decision #20)
+
+You asked for no vulnerable libraries or packages at all. Every upstream
+release we bundled was already its newest version and still embedded
+vulnerable Go modules, so those components are now built from source
+(`third_party/README.md`).
+
+### Before: the shipped binaries against the 6 Nov vulnerability data (all severities)
+
+```
+guest        Critical 3, High 17, Medium 8, Low 3, Unknown 2   (14 distinct advisories)
+host-tools   Critical 5, High 29, Medium 9, Unknown 6          (24 distinct advisories)
+kernel       High 3, Medium 4, Low 2   (all CPE false positives: no distro data; Alpine's secdb has them fixed)
+app          Medium 1                  (glib, a Linux-only GTK crate that never reaches the macOS app)
+rust         0
+```
+
+Two of the vulnerable binaries were invisible to the scan. The docker CLI is
+built upstream in GOPATH mode, so it records no module versions, although it
+vendored `golang.org/x/net` v0.60.0 and the unpatched docker/distribution
+client. `docker-init` (tini from Docker's bundle) was not in any SBOM.
+
+### Build (`make third-party`, M1, Mac under load)
+
+```
+third-party-linux   657 s   dockerd, docker-proxy, containerd, containerd-shim-runc-v2, runc, busybox(-static)
+third-party-darwin  555 s   docker, docker-buildx, docker-compose, gvproxy
+guest 2026.11.3     113 s   69,581,365 bytes download (66 MiB; 2026.11.2 was 70,252,215)
+```
+
+Every built binary is checked with `go version -m`. Each one is built with
+go1.26.10 and links the raised modules:
+`golang.org/x/net` v0.62.0, `x/crypto` v0.58.1-0.20261009181718-2f1f834330b2,
+`go-jose/v4` v4.1.6, `cilium/ebpf` v0.22.0, `moby/sys/user` v0.4.1,
+`klauspost/compress` v1.20.2, `moby/go-archive` v0.3.3 and
+`insomniacslk/dhcp` v0.0.0-20260719225207. docker-buildx no longer links
+`github.com/docker/docker`. dockerd and docker both contain the
+docker/distribution digest-check patch, /bin/busybox and the initramfs
+busybox both contain the wget fix, runc is static-pie, and docker-compose's
+minimum macOS is 11.0. A full clean run of the pipeline passed.
+
+### After: `release/scan.sh` (grype 0.121.1, DB built 2026-11-06T06:21Z)
+
+The gate now fails on any untriaged finding.
+
+```
+== grype: guest        findings: 0 (triaged and ignored: 4)
+== grype: extras       findings: 0 (triaged and ignored: 1)
+== grype: host-tools   findings: 0 (triaged and ignored: 1)
+== grype: rust         findings: 0 (triaged and ignored: 0)
+== grype: app          findings: 0 (triaged and ignored: 0)
+scan: no untriaged vulnerabilities
+```
+
+The 6 ignored matches are the two advisories our patches fix. grype
+reports them by version only:
+CVE-2025-60876 (busybox, busybox-binsh, ssl_client, busybox-static
+1.37.0-r31) and GHSA-685w-q87j-wqw3 (github.com/docker/distribution
+v2.8.3+incompatible in dockerd and the docker CLI). Between the first and
+the final scan, a new High advisory appeared (GO-2026-6865,
+`klauspost/compress` v1.20.0 in containerd and compose). The gate caught it,
+and it is fixed by a `go_get` raise.
+
+`make lint` (fmt, clippy, cargo-deny, cargo-audit, check-pins) and `make
+test` pass.
+
+### `make e2e` with the rebuilt components: 53 passed, 0 failed
+
+```
+core 12 · update 19 · fresh-install 12 · app-update 10
+cold start to Docker ready <= 3 s (worst 2922 ms)
+hello-world from stopped VM in 1938 ms (< 5 s)
+fresh install to hello-world in 20 s (< 60 s)
+sparrowedd + gvproxy = 18 MB (< 60 MB)
+```
+
+These times are slower than overnight because the Mac was busy (load
+average 7 to 11). An A/B run settles it: the pre-fix image was rebuilt
+byte-identically from the previous commit, and both images were booted
+alternately, 7 times each, under the same load:
+
+```
+2026.11.2 (upstream binaries)  mean boot 1680 ms, docker ready at guest 1212 ms
+2026.11.3 (source builds)      mean boot 1632 ms, docker ready at guest 1170 ms
+```
+
+The source builds do not slow down boot.
+
+### Milestone gates: what is still open
+
+My earlier summary said every gate passed except the sleep/wake check. That
+overstated it. Against the gates as written:
+
+| Gate | Status |
+| --- | --- |
+| M0: image builds in CI; kernel check; SBOM and scan green | Kernel check passes. CI has never run (nothing pushed). The scan is green only since this change. |
+| M1: boots, console log, agent ready over vsock | Passed |
+| M2: hello-world through the context; seccomp active | Passed |
+| M3: Compose app on localhost; bind mounts; VPN DNS checked | Passed except VPN DNS: no VPN on this Mac |
+| M4: start ≤ 3 s; idle stop; zram; Rosetta; clock after wake | Passed except the clock after a real sleep (only a forced 1 h skew was tested) |
+| M5: signed manifest on R2; A/B update and rollback fault tests | Fault tests pass against a local signed server. No R2 bucket, domain or release key yet |
+| M6: full E2E checklist on an 8 GB M1 | The automated suite passes (53/53). The menu-bar visual check and sleep/wake are manual and still open |

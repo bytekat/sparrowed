@@ -8,3 +8,7 @@
   for faster boot; v2 candidate per the kernel table.
 - Native nftables firewall backend for dockerd (`"firewall-backend": "nftables"`)
   once the DOCKER-USER chain gap is acceptable.
+- A third-party notices file shipped with the app (licenses and NOTICE texts of
+  the bundled binaries and their modules), generated from the SBOMs.
+- Match Docker Desktop's background monitors by code-signing identity (Team ID)
+  instead of executable name, to survive renames (see decision #19).
