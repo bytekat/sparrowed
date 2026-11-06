@@ -3,9 +3,9 @@ name: guest
 on:
   push:
     branches: [main]
-    paths: [guest/**, components.lock.toml, crates/sparrowed-agent/**, crates/sparrowed-proto/**]
+    paths: [guest/**, third_party/**, components.lock.toml, crates/sparrowed-agent/**, crates/sparrowed-proto/**]
   pull_request:
-    paths: [guest/**, components.lock.toml, crates/sparrowed-agent/**, crates/sparrowed-proto/**]
+    paths: [guest/**, third_party/**, components.lock.toml, crates/sparrowed-agent/**, crates/sparrowed-proto/**]
   workflow_dispatch:
 permissions:
   contents: read

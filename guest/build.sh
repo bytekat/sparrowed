@@ -46,6 +46,19 @@ log "build tools (pinned: busybox-static becomes the initramfs PID 1)"
 apk add --no-cache --quiet --repositories-file "$REPOS" $ALPINE_BUILD_TOOLS >/dev/null ||
 	die "cannot install pinned build tools (run 'make lock-guest')"
 
+# Components built from source with security fixes (make third-party-linux).
+TPL=$SRC/build/third_party/linux-arm64
+for f in dockerd docker-proxy containerd containerd-shim-runc-v2 runc static-libs.apkdb components.txt \
+	"apk/busybox-$SRC_BUSYBOX_VERSION.apk" "apk/busybox-static-$SRC_BUSYBOX_VERSION.apk"; do
+	[ -f "$TPL/$f" ] || die "missing $TPL/$f (run 'make third-party-linux')"
+done
+# The patched busybox carries this message (third_party/patches/busybox).
+BB_PATCHED='URL contains a control character or space'
+log "busybox-static $SRC_BUSYBOX_VERSION, rebuilt with sparrowed's patches (initramfs PID 1)"
+apk add --no-cache --quiet --allow-untrusted "$TPL/apk/busybox-static-$SRC_BUSYBOX_VERSION.apk" >/dev/null ||
+	die "cannot install the rebuilt busybox-static"
+grep -q "$BB_PATCHED" /bin/busybox.static || die "/bin/busybox.static is not the patched build"
+
 # Every name in packages.txt must be pinned.
 for p in $(grep -v '^#' "$SRC/guest/packages.txt" | grep .); do
 	case " $ALPINE_PACKAGES " in *" $p="*) ;; *) die "package $p is not pinned in components.lock.toml (run 'make lock-guest')" ;; esac
@@ -62,6 +75,14 @@ log "packages (exact versions from the lockfile)"
 apk add --root "$ROOT" --repositories-file "$REPOS" --keys-dir "$ROOT/etc/apk/keys" \
 	--no-cache --quiet --upgrade $ALPINE_PACKAGES >/dev/null ||
 	die "apk add failed: a pinned version may have been superseded upstream (run 'make lock-guest')"
+
+log "busybox $SRC_BUSYBOX_VERSION, rebuilt with sparrowed's patches"
+# Same version as Alpine's, so scanners keep matching future advisories; a
+# local package file is pinned by its checksum, so apk replaces Alpine's build.
+apk add --root "$ROOT" --repositories-file "$REPOS" --keys-dir "$ROOT/etc/apk/keys" \
+	--no-cache --quiet --allow-untrusted "$TPL/apk/busybox-$SRC_BUSYBOX_VERSION.apk" >/dev/null ||
+	die "cannot install the rebuilt busybox"
+grep -q "$BB_PATCHED" "$ROOT/bin/busybox" || die "$ROOT/bin/busybox is not the patched build"
 
 # Fail if apk resolved anything that is not pinned (new dependency upstream).
 awk '/^P:/{p=substr($0,3)} /^V:/{print p "=" substr($0,3)}' "$ROOT/lib/apk/db/installed" | sort >"$WORK/installed.txt"
@@ -144,14 +165,15 @@ log "modules kept: $(wc -l <"$WORK/modules.keep.sorted") of $(wc -l <"$WORK/modu
 log "kernel feature check"
 sh "$SRC/guest/check-kernel.sh" "$OUT/kernel.config" "$MODDIR"
 
-log "docker engine $DOCKER_ENGINE_VERSION (static)"
-wget -q -O "$WORK/docker.tgz" "$DOCKER_ENGINE_URL"
-echo "$DOCKER_ENGINE_SHA256  $WORK/docker.tgz" | sha256sum -c - >/dev/null || die "docker static bundle sha256 mismatch"
-mkdir -p "$WORK/docker"
-tar -xzf "$WORK/docker.tgz" -C "$WORK"
-for b in dockerd containerd containerd-shim-runc-v2 runc docker-init docker-proxy; do
-	install -m 0755 "$WORK/docker/$b" "$ROOT/usr/bin/$b"
+log "docker engine $SRC_MOBY_VERSION, containerd $SRC_CONTAINERD_VERSION, runc $SRC_RUNC_VERSION (built from source)"
+for b in dockerd docker-proxy containerd containerd-shim-runc-v2 runc; do
+	install -m 0755 "$TPL/$b" "$ROOT/usr/bin/$b"
 done
+# docker-init: Alpine's static tini (packages.txt), as in Alpine's docker package.
+[ -x "$ROOT/sbin/tini-static" ] || die "tini-static is not installed"
+ln -sf /sbin/tini-static "$ROOT/usr/bin/docker-init"
+mkdir -p "$ROOT/usr/share/sparrowed"
+cp "$TPL/components.txt" "$ROOT/usr/share/sparrowed/third-party.txt"
 
 log "sparrowed-agent"
 install -m 0755 "$AGENT" "$ROOT/usr/bin/sparrowed-agent"
@@ -184,7 +206,7 @@ cat >"$ROOT/etc/sparrowed-release" <<EOF
 GUEST_VERSION=$GUEST_VERSION
 ALPINE_RELEASE=$ALPINE_RELEASE
 KERNEL=$KVER
-DOCKER_ENGINE=$DOCKER_ENGINE_VERSION
+DOCKER_ENGINE=$SRC_MOBY_VERSION
 EOF
 mkdir -p "$ROOT/usr/share/sparrowed" && cp "$OUT/kernel.config" "$ROOT/usr/share/sparrowed/kernel.config"
 
@@ -224,13 +246,34 @@ find "$IRD" -exec touch -h -t 197001010000 {} +
 if [ -n "${KEEP_ROOTFS:-}" ]; then
 	log "keeping rootfs tree for SBOM"
 	tar -C "$ROOT" -cf "$OUT/rootfs.tar" .
-	# The kernel comes from a scratch root (not in the image's apk db); keep
-	# its package record so the SBOM lists linux-virt with its version.
-	# Only the kernel's own record: its build-only deps (mkinitfs, apk) are not shipped.
-	mkdir -p "$WORK/kdb/lib/apk/db"
-	awk 'BEGIN { RS = ""; ORS = "\n\n" } /(^|\n)P:linux-virt\n/' "$KROOT/lib/apk/db/installed" \
-		>"$WORK/kdb/lib/apk/db/installed"
-	tar -C "$WORK/kdb" -cf "$OUT/kernel-apkdb.tar" lib/apk/db/installed
+	# Shipped packages that are not in the image's apk db, as apk records for
+	# the "extras" SBOM: the kernel (from its scratch root; not its build-only
+	# deps such as mkinitfs and apk), the initramfs busybox-static (installed
+	# in this build container), and the static C libraries linked into the
+	# source-built binaries (recorded by third_party/build-linux.sh).
+	mkdir -p "$WORK/kdb/lib/apk/db" "$WORK/kdb/etc"
+	pick() { # <installed db> <package>...: print those packages' records
+		db=$1
+		shift
+		awk -v want=" $* " '/^$/ { if (keep) printf "%s\n", rec; rec = ""; keep = 0; next }
+			{ rec = rec $0 "\n"; if ($0 ~ /^P:/ && index(want, " " substr($0, 3) " ")) keep = 1 }
+			END { if (keep) printf "%s\n", rec }' "$db"
+	}
+	{
+		pick "$KROOT/lib/apk/db/installed" linux-virt
+		pick /lib/apk/db/installed busybox-static
+		cat "$TPL/static-libs.apkdb"
+	} >"$WORK/kdb/lib/apk/db/installed"
+	for p in linux-virt busybox-static musl-dev libseccomp-static; do
+		grep -q "^P:$p\$" "$WORK/kdb/lib/apk/db/installed" || die "extras SBOM: no record for $p"
+	done
+	# os-release tells the scanner this is Alpine, so it matches Alpine's
+	# security database instead of guessing from generic CPEs.
+	osr=$ROOT/usr/lib/os-release
+	[ -f "$osr" ] && [ ! -L "$osr" ] || osr=$ROOT/etc/os-release
+	[ -f "$osr" ] && [ ! -L "$osr" ] || die "no os-release file in the image"
+	cat "$osr" >"$WORK/kdb/etc/os-release"
+	tar -C "$WORK/kdb" -cf "$OUT/extras-apkdb.tar" lib/apk/db/installed etc/os-release
 fi
 
 log "dist + manifest"
@@ -244,7 +287,7 @@ cat >"$OUT/manifest.json" <<EOF
   "version": "$GUEST_VERSION",
   "kernel": "$KVER",
   "alpine": "$ALPINE_RELEASE",
-  "docker_engine": "$DOCKER_ENGINE_VERSION",
+  "docker_engine": "$SRC_MOBY_VERSION",
   "files": {
     "Image":      { "sha256": "$(sum "$OUT/Image")", "size": $(sz "$OUT/Image"), "zst_sha256": "$(sum "$OUT/dist/Image.zst")", "zst_size": $(sz "$OUT/dist/Image.zst") },
     "initramfs":  { "sha256": "$(sum "$OUT/initramfs")", "size": $(sz "$OUT/initramfs"), "zst_sha256": "$(sum "$OUT/dist/initramfs.zst")", "zst_size": $(sz "$OUT/dist/initramfs.zst") },

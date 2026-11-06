@@ -7,3 +7,56 @@
 # reason = "driver not built / not reachable: VM exposes only virtio devices"
 # reviewer = "bytekat"
 # expires = "2027-02-01"
+
+# --- Fixed by sparrowed's own patches (third_party/patches/). Scanners match
+# by version only, so they still report these; each entry names the patch and
+# is narrowed to the exact patched version, so it cannot hide another copy.
+# The build enforces the link: third_party/common.sh fails any binary that
+# links github.com/docker/distribution without the patch, and guest/build.sh
+# fails if /bin/busybox or the initramfs busybox is not the patched build.
+# Remove an entry once the upstream release carries the fix.
+
+[[finding]]
+component = "busybox"
+id = "CVE-2025-60876"
+version = "1.37.0-r31"
+type = "apk"
+reason = "fixed: busybox (and the initramfs busybox-static) is rebuilt from Alpine's 1.37.0-r31 recipe with third_party/patches/busybox/0001-wget-refuse-control-characters-in-URLs.patch (wget refuses URLs with control characters or spaces, and decoded user:password with control characters); no busybox or Alpine fix exists yet"
+reviewer = "pending maintainer review (prepared 2026-11-06)"
+expires = "2027-02-06"
+
+[[finding]]
+component = "busybox-binsh"
+id = "CVE-2025-60876"
+version = "1.37.0-r31"
+type = "apk"
+reason = "only /bin/sh symlinks to busybox; the wget code it refers to is in the patched busybox package (see the busybox entry)"
+reviewer = "pending maintainer review (prepared 2026-11-06)"
+expires = "2027-02-06"
+
+[[finding]]
+component = "ssl_client"
+id = "CVE-2025-60876"
+version = "1.37.0-r31"
+type = "apk"
+reason = "the TLS helper for busybox wget; the flaw is in wget's request line, fixed in the patched busybox package (see the busybox entry)"
+reviewer = "pending maintainer review (prepared 2026-11-06)"
+expires = "2027-02-06"
+
+[[finding]]
+component = "busybox-static"
+id = "CVE-2025-60876"
+version = "1.37.0-r31"
+type = "apk"
+reason = "the initramfs busybox, built from the same patched recipe (see the busybox entry)"
+reviewer = "pending maintainer review (prepared 2026-11-06)"
+expires = "2027-02-06"
+
+[[finding]]
+component = "github.com/docker/distribution"
+id = "GHSA-685w-q87j-wqw3"
+version = "v2.8.3+incompatible"
+type = "go-module"
+reason = "fixed: dockerd and the docker CLI are built with third_party/patches/{moby,cli}/vendor-0001-distribution-verify-content-fetched-by-digest.patch, a backport of distribution/distribution v3.1.2's fix (manifests and blobs fetched by digest are verified). The old module path has no fixed release"
+reviewer = "pending maintainer review (prepared 2026-11-06)"
+expires = "2027-02-06"

@@ -12,7 +12,9 @@ set -eu
 repo=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$repo"
 V=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
-G=${G:-2026.11.2}
+# The guest image `make guest` built (version from guest/VERSION).
+G=${G:-$(cat guest/VERSION)}
+GUEST_DIST=${GUEST_DIST:-build/guest/dist}
 PORT=${PORT:-18766}
 REL=$repo/build/release-test
 E=/tmp/spe2e
@@ -37,7 +39,7 @@ app=""
 [ -d build/dist/Sparrowed.app ] && app=build/dist/Sparrowed.app
 archive=$(release/package.sh "$V" target/testkeys/release build/host-tools "$app" "$REL/app/$V")
 minisign -S -s "$KEYS/test.key" -m "$archive" -t "e2e archive" >/dev/null </dev/null
-cp build/guest-$G/*.zst "$REL/guest/$G/"
+cp "$GUEST_DIST"/*.zst "$REL/guest/$G/"
 KEY_ID=test release/make-manifest.sh stable "http://127.0.0.1:$PORT" "$REL/guest/$G" "$G" >"$REL/channels/stable/manifest.json"
 minisign -S -s "$KEYS/test.key" -m "$REL/channels/stable/manifest.json" -t "e2e manifest" >/dev/null </dev/null
 release/make-install.sh "$V" "http://127.0.0.1:$PORT/app/$V/$(basename "$archive")" "$archive" \

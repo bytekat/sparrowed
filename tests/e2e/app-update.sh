@@ -8,7 +8,9 @@ repo=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$repo"
 OLD=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 NEW=${NEW:-0.1.1}
-G=${G:-2026.11.2}
+# The guest image `make guest` built (version from guest/VERSION).
+G=${G:-$(cat guest/VERSION)}
+GUEST_DIST=${GUEST_DIST:-build/guest/dist}
 PORT=${PORT:-18767}
 REL=$repo/build/release-test-app
 E=/tmp/spe2e
@@ -30,7 +32,7 @@ rm -rf "$REL" "$E"
 mkdir -p "$REL/channels/stable" "$REL/guest/$G" "$E"
 a_old=$(release/package.sh "$OLD" target/testkeys/release build/host-tools "" "$REL/app/$OLD")
 a_new=$(release/package.sh "$NEW" target/testkeys-next/release build/host-tools build/dist/Sparrowed.app "$REL/app/$NEW")
-cp build/guest-$G/*.zst "$REL/guest/$G/"
+cp "$GUEST_DIST"/*.zst "$REL/guest/$G/"
 publish() { # extra env for make-manifest
 	env "$@" KEY_ID=test release/make-manifest.sh stable "http://127.0.0.1:$PORT" "$REL/guest/$G" "$G" >"$REL/channels/stable/manifest.json"
 	minisign -S -s "$KEYS/test.key" -m "$REL/channels/stable/manifest.json" -t e2e >/dev/null </dev/null

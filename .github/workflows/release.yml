@@ -37,10 +37,6 @@ jobs:
       - run: make build/lock.env && make guest KEEP_ROOTFS=1 CONTAINER=docker CONTAINER_CONTEXT=
       - run: make check-kernel-selftest
       - run: ./tests/smoke/qemu-smoke.sh build/guest
-      - uses: anchore/sbom-action/download-syft@v0
-      - uses: anchore/scan-action/download-grype@v6
-      # Scan everything the release ships: guest, bundled host tools, Rust deps (daemon + app).
-      - run: make host-tools && make sbom && make scan
       - uses: actions/attest-build-provenance@v2
         with:
           subject-path: build/guest/dist/*.zst
@@ -71,9 +67,34 @@ jobs:
         with:
           name: app
           path: build/release/app/
-  publish:
+      - uses: actions/upload-artifact@v4
+        with:
+          name: host-tools
+          path: build/host-tools/
+  # Scan everything the release ships: guest, bundled host tools, Rust deps (daemon + app).
+  scan:
     if: github.event_name == 'push'
     needs: [guest, app]
+    runs-on: ubuntu-24.04-arm
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/download-artifact@v4
+        with:
+          name: guest
+          path: build/guest
+      - uses: actions/download-artifact@v4
+        with:
+          name: host-tools
+          path: build/host-tools
+      - uses: anchore/sbom-action/download-syft@v0
+      - uses: anchore/scan-action/download-grype@v6
+      - run: make sbom && make scan
+  publish:
+    if: github.event_name == 'push'
+    needs: [guest, app, scan]
     runs-on: ubuntu-24.04
     environment: release
     steps:

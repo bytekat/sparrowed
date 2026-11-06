@@ -1,0 +1,78 @@
+diff -ruN a/vendor/github.com/docker/distribution/registry/client/repository.go b/vendor/github.com/docker/distribution/registry/client/repository.go
+--- a/vendor/github.com/docker/distribution/registry/client/repository.go	2026-11-06 15:53:23
++++ b/vendor/github.com/docker/distribution/registry/client/repository.go	2026-11-06 15:53:23
+@@ -448,6 +448,10 @@
+ 		}
+ 	}
+ 
++	// byDigest records whether the caller pinned the manifest by digest (as
++	// opposed to fetching by tag). When true, the returned content must hash to
++	// the requested digest.
++	byDigest := digestOrTag == ""
+ 	if digestOrTag == "" {
+ 		digestOrTag = dgst.String()
+ 		ref, err = reference.WithDigest(ms.name, dgst)
+@@ -498,6 +502,27 @@
+ 		if err != nil {
+ 			return nil, err
+ 		}
++
++		// Backport of distribution/distribution v3.1.2 (GHSA-685w-q87j-wqw3,
++		// CVE-2026-85747; sparrowed patch). When the manifest was requested by
++		// digest, verify that the content the registry returned actually hashes
++		// to that digest: the Docker-Content-Digest header can be forged by a
++		// malicious registry or a MITM while serving arbitrary bytes.
++		if byDigest {
++			// An unsupported/unavailable algorithm cannot be verified (and
++			// dgst.Verifier() would panic): fail closed.
++			if err := dgst.Validate(); err != nil {
++				return nil, err
++			}
++			verifier := dgst.Verifier()
++			if _, err := verifier.Write(body); err != nil {
++				return nil, err
++			}
++			if !verifier.Verified() {
++				return nil, fmt.Errorf("manifest digest mismatch: requested %s but received content does not match", dgst)
++			}
++		}
++
+ 		m, _, err := distribution.UnmarshalManifest(mt, body)
+ 		if err != nil {
+ 			return nil, err
+@@ -635,14 +660,34 @@
+ 
+ }
+ 
++// Get fetches the blob for dgst and verifies that the returned content hashes
++// to it (backport of distribution/distribution v3.1.2, GHSA-685w-q87j-wqw3;
++// sparrowed patch). Open does not verify: use Get when integrity matters.
+ func (bs *blobs) Get(ctx context.Context, dgst digest.Digest) ([]byte, error) {
++	// An unsupported/unavailable algorithm cannot be verified (and
++	// dgst.Verifier() would panic): fail closed.
++	if err := dgst.Validate(); err != nil {
++		return nil, err
++	}
+ 	reader, err := bs.Open(ctx, dgst)
+ 	if err != nil {
+ 		return nil, err
+ 	}
+ 	defer reader.Close()
+ 
+-	return ioutil.ReadAll(reader)
++	body, err := ioutil.ReadAll(reader)
++	if err != nil {
++		return nil, err
++	}
++
++	verifier := dgst.Verifier()
++	if _, err := verifier.Write(body); err != nil {
++		return nil, err
++	}
++	if !verifier.Verified() {
++		return nil, fmt.Errorf("blob digest mismatch: requested %s but received content does not match", dgst)
++	}
++	return body, nil
+ }
+ 
+ func (bs *blobs) Open(ctx context.Context, dgst digest.Digest) (distribution.ReadSeekCloser, error) {

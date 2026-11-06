@@ -26,6 +26,14 @@ for t in busybox-static erofs-utils cpio zstd kmod file; do
 	v=$(apk policy --repositories-file "$W/repos" "$t" 2>/dev/null | sed -n '2s/^ *\([^:]*\):.*/\1/p')
 	[ -n "$v" ] && echo "build:$t=$v"
 done
+# Tools for `make third-party` (third_party/build-linux.sh): C toolchain for
+# the cgo builds (dockerd, runc with libseccomp) and abuild for busybox.
+for t in build-base linux-headers libseccomp-dev libseccomp-static abuild perl openssl-dev \
+	utmps-dev utmps-static pkgconf coreutils file; do
+	v=$(apk policy --repositories-file "$W/repos" "$t" 2>/dev/null | sed -n '2s/^ *\([^:]*\):.*/\1/p')
+	[ -n "$v" ] || { echo "resolve.sh: no version for $t" >&2; exit 1; }
+	echo "srcbuild:$t=$v"
+done
 
 # Kernel: resolved separately (see packages.txt).
 mkdir -p "$W/kroot"

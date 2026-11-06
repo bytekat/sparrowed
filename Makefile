@@ -3,10 +3,13 @@
 #   make build        host crates (debug) + ad-hoc codesign sparrowedd
 #   make release      host crates (release) + codesign
 #   make agent        cross-compile sparrowed-agent (aarch64-unknown-linux-musl)
+#   make third-party  build dockerd, containerd, runc, busybox (in a Linux container) and the docker
+#                     CLI, buildx, compose, gvproxy (on this Mac) from pinned sources with security fixes
 #   make guest        build kernel Image, initramfs, root.erofs (needs a Linux container runtime)
 #   make lock-guest   re-resolve exact Alpine package versions into components.lock.toml
 #   make fetch-guest  download a CI-built guest image instead of building it
-#   make host-tools   download gvproxy + docker CLI tools (pinned) into build/host-tools
+#   make host-tools   docker CLI, compose, buildx, gvproxy (built from source) plus the credential
+#                     helper (pinned download) into build/host-tools
 #   make install-dev  install the dev build into ~/.sparrowed (bin, image slot)
 #   make test         unit tests
 #   make lint         fmt, clippy -D warnings, cargo-deny, cargo-audit, lockfile pin check
@@ -29,7 +32,7 @@ CONTAINER_CONTEXT ?= $(shell docker context inspect sparrowed >/dev/null 2>&1 &&
 CTR := $(CONTAINER) $(if $(CONTAINER_CONTEXT),--context $(CONTAINER_CONTEXT),)
 
 .PHONY: build release codesign agent guest lock-guest fetch-guest host-tools install-dev \
-        test lint e2e sbom scan clean lock-env
+        test lint e2e sbom scan clean lock-env third-party third-party-linux third-party-darwin
 
 build:
 	cargo build $(CARGO_PROFILE_FLAG) -p sparrowedd -p sparrowed-cli
@@ -61,7 +64,43 @@ lock-guest: build/lock.env
 	cargo xtask set-alpine-packages build/alpine-packages.txt
 	$(MAKE) build/lock.env
 
-guest: agent build/lock.env
+# Third-party components built from source (third_party/README.md). Rebuilt
+# when the lockfile, a patch or a build script changes.
+TP_LINUX_SRC := build/third_party/src/go-linux-arm64.tar.gz build/third_party/src/moby.tar.gz \
+	build/third_party/src/containerd.tar.gz build/third_party/src/runc.tar.gz
+TP_DARWIN_SRC := build/third_party/src/go-darwin-arm64.tar.gz build/third_party/src/cli.tar.gz \
+	build/third_party/src/buildx.tar.gz build/third_party/src/compose.tar.gz build/third_party/src/gvproxy.tar.gz
+
+third-party: third-party-linux third-party-darwin
+
+TP_LINUX_INPUTS := components.lock.toml third_party/common.sh third_party/build-linux.sh \
+	$(wildcard third_party/patches/moby/* third_party/patches/containerd/* third_party/patches/runc/* third_party/patches/busybox/*)
+TP_DARWIN_INPUTS := components.lock.toml third_party/common.sh third_party/build-darwin.sh \
+	$(wildcard third_party/patches/cli/* third_party/patches/buildx/* third_party/patches/compose/* third_party/patches/gvproxy/*)
+
+third-party-linux: build/third_party/linux-arm64/.stamp
+# The container writes the stamp as its last step (on Linux hosts its files
+# belong to root until build-linux.sh hands them back).
+build/third_party/linux-arm64/.stamp: $(TP_LINUX_INPUTS) build/lock.env
+	@mkdir -p build/third_party/src
+	cargo xtask fetch go_toolchain.linux_arm64 build/third_party/src/go-linux-arm64.tar.gz
+	for c in moby containerd runc; do cargo xtask fetch src.$$c build/third_party/src/$$c.tar.gz; done
+	cargo xtask fetch src.busybox build/third_party/src/busybox-APKBUILD
+	$(CTR) run --rm --platform linux/arm64 -v "$(CURDIR):/src" -e THIRD_PARTY_KEEP_CACHE \
+		"$$(cargo xtask lock-get build_image.image)" sh /src/third_party/build-linux.sh
+	rm -f $(TP_LINUX_SRC)
+	@test -f $@ || { echo "third-party-linux: the build did not finish"; exit 1; }
+
+third-party-darwin: build/third_party/darwin-arm64/.stamp
+build/third_party/darwin-arm64/.stamp: $(TP_DARWIN_INPUTS) build/lock.env
+	@mkdir -p build/third_party/src
+	cargo xtask fetch go_toolchain.darwin_arm64 build/third_party/src/go-darwin-arm64.tar.gz
+	for c in cli buildx compose gvproxy; do cargo xtask fetch src.$$c build/third_party/src/$$c.tar.gz; done
+	./third_party/build-darwin.sh
+	rm -f $(TP_DARWIN_SRC)
+	touch $@
+
+guest: agent build/lock.env third-party-linux
 	$(CTR) run --rm --platform linux/arm64 -v "$(CURDIR):/src" \
 		-e GUEST_VERSION=$(GUEST_VERSION) -e KEEP_ROOTFS=$(KEEP_ROOTFS) \
 		"$$(cargo xtask lock-get build_image.image)" sh /src/guest/build.sh
@@ -81,17 +120,13 @@ fetch-guest:
 	@echo "fetch-guest: download the CI artifact 'guest-image' for the current commit:"
 	gh run download --repo bytekat/sparrowed --name guest-image --dir build/guest
 
-host-tools: build/lock.env
+host-tools: build/lock.env third-party-darwin
 	@mkdir -p build/host-tools
-	cargo xtask fetch gvproxy build/host-tools/gvproxy
-	cargo xtask fetch docker_cli build/host-tools/docker-cli.tgz
-	tar -xzf build/host-tools/docker-cli.tgz -C build/host-tools --strip-components 1 docker/docker
-	cargo xtask fetch docker_compose build/host-tools/docker-compose
-	cargo xtask fetch docker_buildx build/host-tools/docker-buildx
+	cp build/third_party/darwin-arm64/docker build/third_party/darwin-arm64/gvproxy \
+		build/third_party/darwin-arm64/docker-compose build/third_party/darwin-arm64/docker-buildx build/host-tools/
 	cargo xtask fetch docker_credential_osxkeychain build/host-tools/docker-credential-osxkeychain
 	chmod +x build/host-tools/gvproxy build/host-tools/docker build/host-tools/docker-compose \
 		build/host-tools/docker-buildx build/host-tools/docker-credential-osxkeychain
-	rm -f build/host-tools/docker-cli.tgz
 
 # Install the dev build into $SPARROWED_HOME (default ~/.sparrowed): binaries,
 # host tools and the freshly built guest image as slot $(GUEST_VERSION).
@@ -121,6 +156,7 @@ scan: sbom
 
 clean:
 	cargo clean
+	chmod -R u+w build 2>/dev/null || true
 	rm -rf build
 
 # Boot the freshly built guest image with the sparrowed-vm example (M1 bring-up).

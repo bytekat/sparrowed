@@ -7,12 +7,26 @@ on:
     - cron: "17 5 * * *"
   workflow_dispatch:
   pull_request:
-    paths: [components.lock.toml, Cargo.lock, app/src-tauri/Cargo.lock, security/triage.toml]
+    paths: [components.lock.toml, Cargo.lock, app/src-tauri/Cargo.lock, security/triage.toml, third_party/**]
 permissions:
   contents: read
   issues: write
 jobs:
+  # The darwin host tools exactly as shipped (built from source on macOS).
+  host-tools:
+    runs-on: macos-14
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: make host-tools
+      - uses: actions/upload-artifact@v4
+        with:
+          name: host-tools
+          path: build/host-tools/
   scan:
+    needs: host-tools
     runs-on: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@v4
@@ -26,8 +40,10 @@ jobs:
       - run: cargo install cargo-audit --locked
       - run: cargo audit && cargo audit --file app/src-tauri/Cargo.lock
       - run: make build/lock.env && make guest KEEP_ROOTFS=1 CONTAINER=docker CONTAINER_CONTEXT=
-      # The darwin host tools exactly as shipped (for the SBOM only).
-      - run: make host-tools
+      - uses: actions/download-artifact@v4
+        with:
+          name: host-tools
+          path: build/host-tools
       - run: make sbom
       - id: scan
         run: make scan
@@ -41,8 +57,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           body=$(cat build/sbom/*.grype.txt | head -200)
-          gh issue create --label security --title "Scan: Critical/High vulnerabilities with a fix ($(date -u +%F))" \
-            --body "Daily scan failed. Bump the component in components.lock.toml or add a reviewed entry to security/triage.toml.
+          gh issue create --label security --title "Scan: untriaged vulnerabilities ($(date -u +%F))" \
+            --body "Daily scan failed. Bump the component (or add a go_get fix under [src.*]) in components.lock.toml, or add a reviewed entry to security/triage.toml.
 
           \`\`\`
           $body

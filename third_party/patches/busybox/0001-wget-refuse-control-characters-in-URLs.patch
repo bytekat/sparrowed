@@ -1,0 +1,52 @@
+diff -ruN a/networking/wget.c b/networking/wget.c
+--- a/networking/wget.c	2026-11-06 15:53:35
++++ b/networking/wget.c	2026-11-06 16:58:09
+@@ -535,10 +535,26 @@
+ }
+ #endif
+ 
++/* CVE-2025-60876 (sparrowed patch): wget copied the URL into the HTTP
++ * request line as is, so raw CR/LF (or other control bytes, or spaces) in a
++ * URL could split the request line and inject headers. Refuse such URLs;
++ * a valid URL never contains them unencoded. The URL is not echoed, so the
++ * error cannot carry terminal escapes either. */
++static void die_if_unsafe_url(const char *s)
++{
++	const unsigned char *p = (const unsigned char *)s;
++
++	for (; *p; p++) {
++		if (*p <= ' ' || *p == 0x7f)
++			bb_simple_error_msg_and_die("URL contains a control character or space");
++	}
++}
++
+ static void parse_url(const char *src_url, struct host_info *h)
+ {
+ 	char *url, *p, *sp;
+ 
++	die_if_unsafe_url(src_url);
+ 	free(h->allocated);
+ 	h->allocated = url = xstrdup(src_url);
+ 
+@@ -618,6 +634,13 @@
+ 		*sp = '\0';
+ 		free(h->user);
+ 		h->user = xstrdup(percent_decode_in_place(h->host, /*strict:*/ 0));
++		/* The decoded user:password goes out verbatim as FTP USER/PASS
++		 * commands: refuse percent-encoded control characters there too
++		 * (spaces are fine in a password). */
++		for (p = h->user; *p; p++) {
++			if ((unsigned char)*p < ' ' || *p == 0x7f)
++				bb_simple_error_msg_and_die("URL contains a control character");
++		}
+ 		h->host = sp + 1;
+ 	}
+ 	/* else: h->user remains NULL, or as set by original request
+@@ -1432,6 +1455,7 @@
+ 					bb_simple_error_msg_and_die("too many redirections");
+ 				fclose(sfp);
+ 				if (str[0] == '/') {
++					die_if_unsafe_url(str + 1);
+ 					free(redirected_path);
+ 					target.path = redirected_path = xstrdup(str + 1);
+ 					/* lsa stays the same: it's on the same server */

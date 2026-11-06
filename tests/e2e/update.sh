@@ -22,7 +22,7 @@ OLDER=0.0.0-e2e
 PORT=${PORT:-18765}
 SRV=$repo/build/update-server
 KEYS=$repo/tests/keys
-GUEST_DIST=${GUEST_DIST:-$repo/build/guest-2026.11.2}
+GUEST_DIST=${GUEST_DIST:-$repo/build/guest/dist}
 # Isolated install: the developer's ~/.sparrowed is never touched.
 E=/tmp/spe2e-up
 export SPARROWED_HOME=$E/home

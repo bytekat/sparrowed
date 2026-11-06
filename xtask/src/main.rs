@@ -191,6 +191,7 @@ fn set_alpine_packages(root: &Path, list: &Path) -> Result<()> {
     let mut pkgs = BTreeMap::new();
     let mut kernel = None;
     let mut build = BTreeMap::new();
+    let mut srcbuild = BTreeMap::new();
     for line in fs::read_to_string(list)?.lines() {
         let line = line.trim();
         if line.is_empty() || line.starts_with('#') {
@@ -203,6 +204,8 @@ fn set_alpine_packages(root: &Path, list: &Path) -> Result<()> {
             kernel = Some((k.to_string(), v.to_string()));
         } else if let Some(b) = n.strip_prefix("build:") {
             build.insert(b.to_string(), v.to_string());
+        } else if let Some(b) = n.strip_prefix("srcbuild:") {
+            srcbuild.insert(b.to_string(), v.to_string());
         } else {
             pkgs.insert(n.to_string(), v.to_string());
         }
@@ -230,6 +233,12 @@ fn set_alpine_packages(root: &Path, list: &Path) -> Result<()> {
     block.push_str("\n# Build-container tools (not shipped, except busybox-static as the initramfs shell)\n[alpine.build_tools]\n");
     for (n, v) in &build {
         block.push_str(&format!("{} = \"{v}\"\n", toml_key(n)));
+    }
+    if !srcbuild.is_empty() {
+        block.push_str("\n# Tools for building the third-party components from source (`make third-party`; not shipped)\n[alpine.source_build_tools]\n");
+        for (n, v) in &srcbuild {
+            block.push_str(&format!("{} = \"{v}\"\n", toml_key(n)));
+        }
     }
     let new = format!("{head}{block}{END_PKGS}{tail}");
     new.parse::<toml::Table>()
@@ -259,6 +268,11 @@ fn check_pins(root: &Path) -> Result<()> {
         "github.com/docker/compose/releases",
         "github.com/docker/buildx/releases",
         "github.com/docker/docker-credential-helpers/releases",
+        // Source builds (third_party/): toolchain, release archives, aports.
+        "go.dev/dl/",
+        "/archive/refs/tags/",
+        "gitlab.alpinelinux.org/alpine/aports",
+        "proxy.golang.org",
     ];
     let out = Command::new("git")
         .args(["ls-files", "-co", "--exclude-standard"])
@@ -306,6 +320,13 @@ fn grype_config(root: &Path, today: &str) -> Result<String> {
         reason: String,
         reviewer: String,
         expires: String,
+        /// Optional: narrow the rule to this exact package version / type
+        /// (grype's `package.version` / `package.type`), so a triage entry
+        /// for a patched copy cannot hide some other copy of the package.
+        #[serde(default)]
+        version: Option<String>,
+        #[serde(default, rename = "type")]
+        kind: Option<String>,
     }
     #[derive(serde::Deserialize, Default)]
     struct Triage {
@@ -337,6 +358,12 @@ fn grype_config(root: &Path, today: &str) -> Result<String> {
             "  - vulnerability: {}\n    package:\n      name: {}\n",
             f.id, f.component
         ));
+        if let Some(v) = &f.version {
+            out.push_str(&format!("      version: {v}\n"));
+        }
+        if let Some(k) = &f.kind {
+            out.push_str(&format!("      type: {k}\n"));
+        }
         n += 1;
     }
     if n == 0 {
@@ -361,8 +388,12 @@ mod tests {
             [alpine.packages]
             busybox = "1.37.0-r31"
             linux-virt = "6.18.60-r0"
+            [alpine.source_build_tools]
+            build-base = "0.5-r3"
             [docker_engine]
             version = "29.0.0"
+            [src.runc]
+            go_get = ["golang.org/x/net@v0.62.0", "github.com/moby/sys/user@v0.4.1"]
         "#
         .parse()
         .unwrap();
@@ -374,6 +405,11 @@ mod tests {
             "busybox=1.37.0-r31 linux-virt=6.18.60-r0"
         );
         assert_eq!(f["DOCKER_ENGINE_VERSION"], "29.0.0");
+        assert_eq!(f["ALPINE_SOURCE_BUILD_TOOLS"], "build-base=0.5-r3");
+        assert_eq!(
+            f["SRC_RUNC_GO_GET"],
+            "golang.org/x/net@v0.62.0 github.com/moby/sys/user@v0.4.1"
+        );
         assert_eq!(f["SCHEMA"], "1");
         assert_eq!(lookup(&t, "alpine.minirootfs.sha256").unwrap(), "ab");
         assert!(lookup(&t, "alpine.nope").is_err());
@@ -399,6 +435,15 @@ id = "CVE-2025-2222"
 reason = "applet not shipped"
 reviewer = "bytekat"
 expires = "2026-01-01"
+
+[[finding]]
+component = "busybox"
+id = "CVE-2025-3333"
+reason = "fixed by our patch"
+reviewer = "bytekat"
+expires = "2027-01-01"
+version = "1.37.0-r31"
+type = "apk"
 "#,
         )
         .unwrap();
@@ -408,6 +453,9 @@ expires = "2026-01-01"
             !y.contains("CVE-2025-2222"),
             "expired entries are not ignored"
         );
+        assert!(y.contains(
+            "  - vulnerability: CVE-2025-3333\n    package:\n      name: busybox\n      version: 1.37.0-r31\n      type: apk\n"
+        ));
         fs::remove_dir_all(&tmp).unwrap();
     }
 

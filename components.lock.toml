@@ -61,6 +61,7 @@ procps-ng = "4.0.6-r0"
 scanelf = "1.3.9-r1"
 skalibs-libs = "2.15.0.0-r0"
 ssl_client = "1.37.0-r31"
+tini-static = "0.19.0-r3"
 utmps-libs = "0.1.3.3-r0"
 xz = "5.8.4-r0"
 xz-libs = "5.8.4-r0"
@@ -79,40 +80,143 @@ erofs-utils = "1.9.1-r0"
 file = "5.47-r2"
 kmod = "34.2-r1"
 zstd = "1.5.7-r2"
+
+# Tools for building the third-party components from source (`make third-party`; not shipped)
+[alpine.source_build_tools]
+abuild = "3.17.0-r0"
+build-base = "0.5-r4"
+coreutils = "9.11-r0"
+file = "5.47-r2"
+libseccomp-dev = "2.6.1-r0"
+libseccomp-static = "2.6.1-r0"
+linux-headers = "7.0.0-r1"
+openssl-dev = "3.5.9-r0"
+perl = "5.42.3-r0"
+pkgconf = "2.5.1-r0"
+utmps-dev = "0.1.3.3-r0"
+utmps-static = "0.1.3.3-r0"
 # END generated alpine.packages
-
-# Guest: upstream Docker Engine static bundle, linux/arm64. Upstream publishes
-# no checksum file; the sha256 below was computed on download (2026-11-05).
-[docker_engine]
-version = "29.9.3"
-url = "https://download.docker.com/linux/static/stable/aarch64/docker-29.9.3.tgz"
-sha256 = "1b27fd739378ef938401e81ce5afb73b7ad7432d4f598814a9ff5f826bb464d2"
-
-# Host: gvisor-tap-vsock's gvproxy (universal darwin binary). Matches the
-# release's published sha256sums.
-[gvproxy]
-version = "0.9.0"
-url = "https://github.com/containers/gvisor-tap-vsock/releases/download/v0.9.0/gvproxy-darwin"
-sha256 = "e2a6825ba789fe588828b418c09aaf16525dec6d8cb2d16c94e72535dd4606be"
-
-# Host: Docker CLI (darwin/arm64 static tarball, contains docker/docker).
-[docker_cli]
-version = "29.9.3"
-url = "https://download.docker.com/mac/static/stable/aarch64/docker-29.9.3.tgz"
-sha256 = "79145e169bca0b9571d02de8e1cd311a36e0e8fdb4599b6661a87b1bb3afbe13"
-
-[docker_compose]
-version = "5.7.0"
-url = "https://github.com/docker/compose/releases/download/v5.7.0/docker-compose-darwin-aarch64"
-sha256 = "54495ff81dd8cae11861455f0308a293a530149beba8f1d90ff3f295b11cf035"
-
-# darwin hashes are only in checksums-signed.txt upstream.
-[docker_buildx]
-version = "0.38.2"
-url = "https://github.com/docker/buildx/releases/download/v0.38.2/buildx-v0.38.2.darwin-arm64"
-sha256 = "81702e18713cfd495bfe594943fa57f470eda16c0653ae3de15cd411df273c41"
 
 [docker_credential_osxkeychain]
 version = "0.9.12"
 url = "https://github.com/docker/docker-credential-helpers/releases/download/v0.9.12/docker-credential-osxkeychain-v0.9.12.darwin-arm64"
 sha256 = "0e43ec22d3fd186b2d69a3c76fd9ac0a1ae4ec4f2c2b2e4ee156e048c8258cb0"
+
+# ---------------------------------------------------------------------------
+# Built from source (`make third-party`, see third_party/README.md).
+#
+# Every upstream release below still ships Go dependencies with known
+# vulnerabilities, so sparrowed rebuilds them from the release tag with the
+# official Go toolchain, raising only the vulnerable modules listed in
+# `go_get` (each entry is `module@version`, the first release with the fix)
+# and applying the patches in third_party/patches/<name>/. Drop an entry once
+# the upstream release already requires that version or newer.
+
+# Go toolchain (not shipped). sha256 from https://go.dev/dl/?mode=json.
+[go_toolchain]
+version = "1.26.10"
+# Module downloads: the public Go proxy only (no direct VCS fetches), every
+# module checked against the public checksum database.
+proxy = "https://proxy.golang.org"
+sumdb = "sum.golang.org"
+linux_arm64 = { url = "https://go.dev/dl/go1.26.10.linux-arm64.tar.gz", sha256 = "3f4227ce7b206a513e794f1393adb473a07b46e94d18bd15d1c684bbb7319797" }
+darwin_arm64 = { url = "https://go.dev/dl/go1.26.10.darwin-arm64.tar.gz", sha256 = "0b5183492292ada170f9b561a834863808dd02edba599e4ad0e89899330020b3" }
+
+# Guest: dockerd + docker-proxy.
+[src.moby]
+version = "29.9.3"
+commit = "70efc0e31da3a115fc87574d1b786fa2b867c346"
+url = "https://github.com/moby/moby/archive/refs/tags/docker-v29.9.3.tar.gz"
+sha256 = "cd6ce54e46ac19f5dd0b5226a9b292965ba542bc16bdf9edbbca946da8930b15"
+go_get = ["golang.org/x/crypto@v0.58.1-0.20261009181718-2f1f834330b2"]
+
+# Guest: containerd + containerd-shim-runc-v2.
+[src.containerd]
+version = "2.4.2"
+commit = "b7a25261e029d68978bbf290df0a62fc819b3c51"
+url = "https://github.com/containerd/containerd/archive/refs/tags/v2.4.2.tar.gz"
+sha256 = "02cbbecd0ef78a521d124afa791b843ba5458ef206e1f7f017999ff45c80c0b4"
+go_get = [
+  "golang.org/x/net@v0.62.0",
+  "golang.org/x/crypto@v0.58.1-0.20261009181718-2f1f834330b2",
+  "github.com/go-jose/go-jose/v4@v4.1.6",
+  "github.com/cilium/ebpf@v0.22.0",
+  "github.com/klauspost/compress@v1.20.2",
+]
+
+# Guest: runc.
+[src.runc]
+version = "1.5.2"
+commit = "29dd3dc2b13b4123162e5fe132504bb4b15569f1"
+url = "https://github.com/opencontainers/runc/archive/refs/tags/v1.5.2.tar.gz"
+sha256 = "b5af44864a830c7032cf4a72efa0c6d44f701873d9507b127be31ad4d1d42ff3"
+go_get = [
+  "golang.org/x/net@v0.62.0",
+  "github.com/moby/sys/user@v0.4.1",
+  "github.com/cilium/ebpf@v0.22.0",
+]
+
+# Host: docker CLI. Upstream's release binary is built in GOPATH mode, so it
+# records no module versions and scanners cannot see its libraries (it vendored
+# a vulnerable x/net and the unpatched docker/distribution client). Built here
+# in module mode from vendor.mod, so the SBOM lists every module.
+[src.cli]
+version = "29.9.3"
+commit = "5457199aa57c45e990c59c89cab5f02b817238d7"
+url = "https://github.com/docker/cli/archive/refs/tags/v29.9.3.tar.gz"
+sha256 = "23d7472c80bc7483e57655085d687c631b398837bbc92535528c4582fc17e95b"
+go_get = ["golang.org/x/net@v0.62.0"]
+
+# Host: docker buildx plugin.
+[src.buildx]
+version = "0.38.2"
+commit = "3c4cbd35852fc1a476923627a780a7836c28b654"
+url = "https://github.com/docker/buildx/archive/refs/tags/v0.38.2.tar.gz"
+sha256 = "1d20ca3cec6438b008eb6e0805c4842d4e27447690b4150df607790ca75629c0"
+go_get = [
+  "golang.org/x/net@v0.62.0",
+  "golang.org/x/crypto@v0.58.1-0.20261009181718-2f1f834330b2",
+  "github.com/moby/go-archive@v0.3.3",
+]
+
+# Host: docker compose plugin.
+[src.compose]
+version = "5.7.0"
+commit = "5bceecf985347fcf6dd23029ce440b502a0d4301"
+url = "https://github.com/docker/compose/archive/refs/tags/v5.7.0.tar.gz"
+sha256 = "98f5b7dd4a66d8a2d9289e918fa0f63e5ff9821623950e53e633571a78b30d63"
+go_get = [
+  "golang.org/x/net@v0.62.0",
+  "golang.org/x/crypto@v0.58.1-0.20261009181718-2f1f834330b2",
+  "github.com/klauspost/compress@v1.20.2",
+]
+
+# Host: gvisor-tap-vsock's gvproxy.
+[src.gvproxy]
+version = "0.9.0"
+commit = "6dbb5d4fa0033356c72a201346f8350594229868"
+url = "https://github.com/containers/gvisor-tap-vsock/archive/refs/tags/v0.9.0.tar.gz"
+sha256 = "b83e6049623845f626aa09720ba162e630188f3a5d539d5a773457bc5ab61023"
+go_get = [
+  "golang.org/x/net@v0.62.0",
+  "golang.org/x/crypto@v0.58.1-0.20261009181718-2f1f834330b2",
+  "github.com/insomniacslk/dhcp@v0.0.0-20260719225207-c76316d4aa82",
+]
+
+# Guest: Alpine's busybox recipe (aports 3.24-stable), rebuilt with
+# third_party/patches/busybox/. The APKBUILD pins every other input (the
+# busybox tarball and Alpine's patches) by sha512; the rebuilt packages keep
+# Alpine's version so scanners still match future advisories.
+[src.busybox]
+version = "1.37.0-r31"
+url = "https://gitlab.alpinelinux.org/alpine/aports/-/raw/c3ef5d10e6ef6528852c51f0564963e2f8c1be19/main/busybox/APKBUILD"
+sha256 = "98f019f62291aff63cb798f046fb59dfd43340885de63ca2f127651fc21d0450"
+# The recipe's install/trigger scripts (run by apk at install time). They are
+# not in the APKBUILD's sha512sums, so they are pinned here.
+scripts = [
+  "busybox.post-install=13c120a1c714ecafa7fe1fc748406a89dfffc549118ebce324b53d4bbb4ba75f",
+  "busybox.post-upgrade=3cf0a22d2d6c6ed34be6b77ed3973b7c0b7434525744026c0159f5a76f827f49",
+  "busybox-extras.post-install=d9fc2353305920237a46b75c8b184166e6a2f9b6aaba5c96ed80d5234534141c",
+  "busybox-extras.pre-deinstall=921289ece87e6a645d15dcd7fea4cd96e3c1a3ad393f7a98f6cad03bb7266aea",
+  "busybox.trigger=c7840b111dd82669de2074ea3c7e345c063928db2bbff650a81289777b3ff98f",
+]
