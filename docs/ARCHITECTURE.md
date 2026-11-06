@@ -235,7 +235,7 @@ The VM is the security boundary. Everything on the host runs unprivileged, and n
 
 **Shared-folder scope.** `$HOME` is shared by default so beginners' bind mounts just work. Users can narrow it (`files.shares = ["~/code"]`), and `sparrowed doctor` points this out.
 
-**Unsigned distribution (for now).** Without notarization, Gatekeeper can't vouch for the app. The installer makes up for part of that by verifying the minisign signature of everything it downloads before installing (see the update channel section). Notarize once an Apple Developer account is available.
+**Unsigned distribution (for now).** Without notarization, Gatekeeper can't vouch for the app. The installer makes up for part of that: before installing, it checks the app archive against a sha256 pinned in the signed `install.sh` (see the update channel section). Notarize once an Apple Developer account is available.
 
 ## Supply chain and patching
 
@@ -299,7 +299,8 @@ Updates are static, signed manifests and artifacts in a **Cloudflare R2** bucket
 ```
 channels/stable/manifest.json      + manifest.json.minisig
 channels/beta/manifest.json        + manifest.json.minisig
-app/<ver>/sparrowed-<ver>-darwin-arm64.tar.zst      (CLI, sparrowedd, Sparrowed.app, gvproxy, docker tools)
+app/<ver>/sparrowed-<ver>-darwin-arm64.tar.xz       (CLI, sparrowedd, Sparrowed.app, gvproxy, docker tools;
+                                                     xz, not zstd: macOS /usr/bin/tar can't read zstd)
 guest/<ver>/Image.zst  initramfs.zst  root.erofs.zst  sbom.spdx.json
 install.sh                         + install.sh.minisig
 ```
@@ -342,7 +343,7 @@ install.sh                         + install.sh.minisig
 
 **Installing without notarization**
 
-- **Primary:** `curl -fsSL https://<domain>/install.sh | sh`. The script itself is signed (`install.sh.minisig`) and pins the sha256 of the app archive. A fresh Mac has no Ed25519 verifier, so the archive's minisign signature is checked only when `minisign` is installed; everything after installation goes through the compiled-in key. It downloads the app bundle, verifies the minisign signature, installs into `~/.sparrowed` and `~/Applications/Sparrowed.app`, ad-hoc signs `sparrowedd` with the entitlement, registers the LaunchAgent and runs `sparrowed setup`.
+- **Primary:** `curl -fsSL https://<domain>/install.sh | sh`. The script itself is signed (`install.sh.minisig`) and pins the sha256 of the app archive. A fresh Mac has no Ed25519 verifier, so the archive's minisign signature is checked only when `minisign` is installed; everything after installation goes through the compiled-in key. After those checks it installs into `~/.sparrowed` and `~/Applications/Sparrowed.app`, ad-hoc signs `sparrowedd` with the entitlement, registers the LaunchAgent and runs `sparrowed setup`.
 - **Homebrew:** [official casks must now pass Gatekeeper checks](https://github.com/orgs/Homebrew/discussions/7050), so an unsigned app can't be an official cask. Use a project tap with a **formula that builds from source** instead, and move to an official cask after notarization.
 - **Uninstall:** `sparrowed uninstall` removes everything, and asks before deleting the Docker data disk.
 
@@ -447,10 +448,10 @@ Each risk below has a fallback, and none blocks starting M0. Claude Code should 
 | Seccomp in Docker static builds | Default profile not active | Use Alpine's `docker` package for the engine | **Settled M2:** active. `docker info` shows `name=seccomp,profile=builtin`; containers run with `Seccomp: 2`; the static runc links libseccomp 2.6.0. |
 | `hello-world` from a stopped VM | Over 5 s | — | **Measured M2:** 1.15–1.37 s with the image cached (on-demand boot included). |
 | Ad-hoc signing | Install friction; no official Homebrew cask | `curl` installer plus a source-built tap formula; notarize later | Ongoing |
-| Custom domain for R2 | Small yearly cost | GitHub Releases as the primary channel | **M5, provisional:** no domain yet, so the default `update.url` is GitHub Releases (`…/releases/latest/download`, where the manifest asset is named `manifest-<channel>.json` because asset names cannot contain `/`). Switch `DEFAULT_UPDATE_URL` to the R2 domain once it exists; the `channels/<channel>/manifest.json` layout is supported for it. |
+| Custom domain for R2 | Small yearly cost | GitHub Releases as the primary channel | **M5, confirmed 6 Nov 2026:** no domain yet, so the default `update.url` is GitHub Releases (`…/releases/latest/download`, where the manifest asset is named `manifest-<channel>.json` because asset names cannot contain `/`). Switch `DEFAULT_UPDATE_URL` to the R2 domain once it exists; the `channels/<channel>/manifest.json` layout is supported for it. |
 | Download client | A TLS stack and HTTP client in the daemon | — | **Decided M5:** shell out to `/usr/bin/curl` (`--proto =https`, system trust store); every artifact is checked against its sha256 anyway. `.zst` artifacts are decoded with the pure-Rust `ruzstd`. |
 | Kernel CVE volume | Noisy scans, alert fatigue | Track `linux-lts` bumps plus reachability triage | Ongoing |
-| Name and license | "Sparrowed" may clash; license unconfirmed | Rename before v1.0; Apache-2.0 suggested | **M6, to confirm:** renamed from Berth to Sparrowed; Apache-2.0 `LICENSE` added. No trademark search done. |
+| Name and license | "Sparrowed" may clash; license unconfirmed | Rename before v1.0; Apache-2.0 suggested | **Confirmed 6 Nov 2026:** renamed from Berth to Sparrowed; Apache-2.0 `LICENSE` added. The daemon's binary name (`sparrowedd`) is still under discussion. No trademark search done. |
 | Release signing key | — | — | **Open:** `RELEASE_KEYS` is empty, so the client rejects every manifest until the key is generated in the GitHub `release` environment. |
 | Upstream Go CVEs in bundled binaries | The scan gate blocks a release | Bump versions or triage by reachability | **Open (M6 scan):** 14 guest and 19 host-tool Critical/High findings with fixes, all Go modules inside Docker/containerd/gvproxy/compose/buildx. Needs newer upstream releases or reviewed `security/triage.toml` entries. |
 

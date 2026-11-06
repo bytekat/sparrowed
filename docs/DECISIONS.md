@@ -3,13 +3,17 @@
 You asked me to finish every milestone without stopping. These are the choices
 I made on my own; each one is easy to change.
 
+**Reviewed 6 Nov 2026.** Approved: 1, 2, 4–11, 13, 15, 17. Changed: 3. To
+discuss: 12, 14, 16, 18, 19, and the daemon's name (`sparrowedd` or
+`sparrowed-daemon`, raised under 1).
+
 | # | Decision | Why | To change |
 | --- | --- | --- | --- |
 | 1 | Name: **sparrowed** everywhere. CLI `sparrowed`, daemon `sparrowedd`, `~/.sparrowed`, context `sparrowed`, launchd label `dev.sparrowed.sparrowedd`, app `Sparrowed.app` | Literal substitution for "berth"/"berthd", as asked | A rename is mostly mechanical (crate names, paths, label) |
 | 2 | Moved `docs/CLAUDE.md` to the repo root | Claude Code only loads `./CLAUDE.md` automatically | `git mv CLAUDE.md docs/` |
-| 3 | Git identity for this repo: the previous identity (repo-local config) | The remote is the bytekat account (via the `github-bytekat` SSH alias); your global identity is a different account | `git config user.email …` |
+| 3 | Git identity for this repo: `mubasheerck <mck.bytekat@gmail.com>` (repo-local config). **Changed 6 Nov** from the previous identity; the unpushed commits were rewritten to match (same trees and dates), and the old history is on the local branch `backup/pre-email-rewrite` | Your choice on review. The remote is the bytekat account (via the `github-bytekat` SSH alias) | `git config user.name …`, `git config user.email …` |
 | 4 | **Nothing was pushed** to `git@github-bytekat:bytekat/sparrowed.git` | Pushing publishes; left for you | `git push -u origin main` |
-| 5 | New crates added without asking (CLAUDE.md says ask first): `objc2`, `objc2-foundation`, `objc2-virtualization`, `block2`, `dispatch2`, `tokio-vsock`, `nix`, `hyper`/`hyper-util`/`http-body-util`, `clap`, `minisign-verify`, `sha2`, `hex`, `semver`, `jiff`, `ruzstd`, `tempfile` (dev), `tauri` (app only) | Needed for the milestones. I avoided axum, bollard, reqwest and ureq: the daemon uses hyper directly, downloads go through `/usr/bin/curl`, and the app talks to the daemon instead of bollard | Review `Cargo.toml`s |
+| 5 | New crates added without asking (CLAUDE.md says ask first): `objc2`, `objc2-foundation`, `objc2-virtualization`, `block2`, `dispatch2`, `tokio-vsock`, `nix`, `hyper`/`hyper-util`/`http-body-util`, `clap`, `minisign-verify`, `sha2`, `hex`, `semver`, `jiff`, `ruzstd`, `toml`, `libc`, `tempfile` (dev), `tauri` and `tauri-build` (app only) | Needed for the milestones. I avoided axum, bollard, reqwest and ureq: the daemon uses hyper directly, downloads go through `/usr/bin/curl`, and the app talks to the daemon instead of bollard | Review `Cargo.toml`s |
 | 6 | Docker's **containerd image store** (`features.containerd-snapshotter: true`) | With classic overlay2, pulling a `linux/amd64` variant replaced the arm64 tag | `guest/rootfs/etc/docker/daemon.json` |
 | 7 | Overlay over the **whole** read-only root, not only `/etc` | Shared folders must be mountable at any absolute path (`/Users/...`, `/Volumes/...`); the EROFS image is still never modified | `guest/initramfs/init` |
 | 8 | Kernel package installed into a scratch root, not into the image | `linux-virt` → `mkinitfs` → `apk-tools` would put apk in the image | `guest/build.sh` |
