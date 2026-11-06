@@ -1,0 +1,56 @@
+# Daily vulnerability scan of what users actually run: the guest image and
+# bundled host tools from components.lock.toml, and the Rust dependencies.
+# Opens/updates an issue labelled `security` when the gate fails.
+name: scan
+on:
+  schedule:
+    - cron: "17 5 * * *"
+  workflow_dispatch:
+  pull_request:
+    paths: [components.lock.toml, Cargo.lock, security/triage.toml]
+permissions:
+  contents: read
+  issues: write
+jobs:
+  scan:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-unknown-linux-musl
+      - uses: Swatinem/rust-cache@v2
+      - run: sudo apt-get update && sudo apt-get install -y musl-tools zstd
+      - uses: anchore/sbom-action/download-syft@v0
+      - uses: anchore/scan-action/download-grype@v6
+      - run: cargo install cargo-audit --locked
+      - run: cargo audit
+      - run: cargo build -p sparrowed-agent --target aarch64-unknown-linux-musl --profile release-agent
+      - run: make build/lock.env && make guest KEEP_ROOTFS=1 CONTAINER=docker CONTAINER_CONTEXT=
+      - run: |
+          # Linux runner: fetch the darwin host tools for the SBOM only.
+          mkdir -p build/host-tools
+          for c in gvproxy docker_compose docker_buildx docker_credential_osxkeychain; do
+            cargo xtask fetch "$c" "build/host-tools/$c"
+          done
+      - run: make sbom
+      - id: scan
+        run: make scan
+        continue-on-error: true
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sbom-and-scan
+          path: build/sbom/
+      - if: steps.scan.outcome == 'failure' && github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          body=$(cat build/sbom/*.grype.txt | head -200)
+          gh issue create --label security --title "Scan: Critical/High vulnerabilities with a fix ($(date -u +%F))" \
+            --body "Daily scan failed. Bump the component in components.lock.toml or add a reviewed entry to security/triage.toml.
+
+          \`\`\`
+          $body
+          \`\`\`" || true
+      - if: steps.scan.outcome == 'failure'
+        run: exit 1

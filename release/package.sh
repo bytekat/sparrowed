@@ -1,0 +1,30 @@
+#!/bin/sh
+# Build the app archive sparrowed-<ver>-darwin-arm64.tar.zst:
+#   sparrowed-<ver>/bin/{sparrowedd,sparrowed,gvproxy,docker,docker-compose,docker-buildx,docker-credential-osxkeychain}
+#   sparrowed-<ver>/Sparrowed.app
+#   sparrowed-<ver>/entitlements/sparrowedd.entitlements
+#   sparrowed-<ver>/VERSION
+#
+#   release/package.sh <version> <target dir with sparrowedd+sparrowed> <host-tools dir> <Sparrowed.app or ""> <out dir>
+set -eu
+version=${1:?version}
+target=${2:?target dir}
+tools=${3:?host tools dir}
+app=${4:-}
+out=${5:?out dir}
+here=$(cd "$(dirname "$0")/.." && pwd)
+stage=$(mktemp -d)
+root="$stage/sparrowed-$version"
+mkdir -p "$root/bin" "$root/entitlements"
+for b in sparrowedd sparrowed; do install -m 0755 "$target/$b" "$root/bin/$b"; done
+for t in gvproxy docker docker-compose docker-buildx docker-credential-osxkeychain; do
+	install -m 0755 "$tools/$t" "$root/bin/$t"
+done
+cp "$here/entitlements/sparrowedd.entitlements" "$root/entitlements/"
+[ -n "$app" ] && cp -R "$app" "$root/Sparrowed.app"
+echo "$version" >"$root/VERSION"
+mkdir -p "$out"
+archive="$out/sparrowed-$version-darwin-arm64.tar.zst"
+(cd "$stage" && COPYFILE_DISABLE=1 tar -cf - "sparrowed-$version") | zstd -19 -T0 -q -f -o "$archive"
+rm -rf "$stage"
+echo "$archive"

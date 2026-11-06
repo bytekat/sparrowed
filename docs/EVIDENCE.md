@@ -480,3 +480,168 @@ The e2e test uses the first two. Uploading needs R2 credentials and was not run.
 - **App self-update:** the app archive is downloaded, verified and unpacked
   into `staging/app-<ver>/`, but the binaries are not swapped in yet. That
   waits for the release archive layout in M6 (see the M6 notes).
+
+## M6 — menu-bar app, installer, setup/reset/uninstall, SBOM and scan
+
+**Gate:** the v1.0 end-to-end checklist. `make e2e` runs four suites:
+`tests/e2e/{core,update,fresh-install,app-update}.sh`.
+
+### `tests/e2e/core.sh`: 12 passed, 0 failed (against the installed `~/.sparrowed`)
+
+```
+   cold start 1: 1062 ms
+   cold start 2: 1321 ms
+   cold start 3: 996 ms
+PASS: cold start to Docker ready <= 3 s (worst 1321 ms)
+PASS: hello-world from stopped VM in 1207 ms (< 5 s)
+PASS: curl localhost:8080 -> 200                          (Compose: web + Postgres 17 + Redis 7)
+PASS: port 8080 listens on loopback only: 127.0.0.1:8080 [::1]:8080
+PASS: 127.0.0.1-bound port reachable from the Mac         (-p 127.0.0.1:8082:80)
+PASS: Mac file visible in container
+PASS: container write visible on the Mac
+PASS: uname -m on linux/amd64 = x86_64
+PASS: guest clock skewed by 1 h re-synced (drift 1s)
+PASS: sparrowedd + gvproxy = 30 MB (< 60 MB)
+PASS: idle stop fired
+   VZ VM processes while stopped: 1 (Docker Desktop's own VM counts as 1 if it runs)
+PASS: docker ps booted the VM again
+```
+
+### `tests/e2e/fresh-install.sh`: 12 passed, 0 failed
+
+The test serves `release/install.sh` from a local release server and installs
+into an isolated `SPARROWED_HOME`, `DOCKER_CONFIG` and `SPARROWED_APP_DIR`, so
+the developer's real setup is untouched:
+
+```
+✓ sha256 verified
+✓ installed binaries into /tmp/spe2e/home/bin
+✓ installed /tmp/spe2e/apps/Sparrowed.app
+✓ Created Docker context `sparrowed` -> unix:///tmp/spe2e/home/run/docker.sock
+Downloading the guest image…
+update available: guest image 2026.11.2
+guest image 2026.11.2 staged (used at the next engine start)
+PASS: hello-world after fresh install
+   install + first hello-world (incl. guest + image download): 10s
+PASS: fresh install to hello-world in 10s (< 60 s)
+PASS: installed sparrowedd carries the virtualization entitlement
+PASS: Sparrowed.app installed
+PASS: reset deleted the data disk
+PASS: fresh engine after reset has no old volumes
+PASS: uninstall --keep-data kept only the data disk          (left: home/vm, home/vm/data.img)
+PASS: app removed
+PASS: docker context removed
+PASS: daemon stopped
+PASS: gvproxy stopped
+PASS: uninstall --delete-data removed everything
+```
+
+The release server runs on localhost, so download times are optimistic. The
+guest image is about 66 MiB on a real connection.
+
+### `tests/e2e/app-update.sh`: 10 passed, 0 failed
+
+```
+PASS: installed sparrowedd 0.1.0
+sparrowed 0.1.1 downloaded; it is installed when the engine is stopped
+PASS: app 0.1.1 downloaded, verified and staged
+PASS: running container untouched while the engine runs
+PASS: update waits while the engine runs (still 0.1.0)
+PASS: daemon installed the update and exited for restart
+PASS: sparrowedd now reports 0.1.1
+PASS: CLI replaced too (sparrowed 0.1.1)
+PASS: new sparrowedd re-signed with the entitlement
+PASS: menu-bar app installed by the update
+PASS: containers and data kept across the app update
+```
+
+### `tests/e2e/update.sh`: 19 passed, 0 failed (isolated home, test-only versions)
+
+The output is in `build/evidence/m5-update-e2e.log`. On top of M5 it adds:
+- a manual rollback that the next update check does not undo;
+- an oversized artifact rejected ("larger than the 60193653 bytes the signed
+  manifest says; download aborted");
+- a failed version that is no longer offered.
+
+### Menu-bar app (`app/`, Tauri 2, tray only)
+
+- It is built with `cargo build --release --features custom-protocol` and
+  packaged by `release/package-app.sh` (4.7 MB, ad-hoc signed, `LSUIElement`).
+- It runs as `"ApplicationType"="UIElement"`, so it has no Dock icon.
+- The menu shows engine state, start/stop/restart, resources, containers
+  grouped by Compose project with "Open http://localhost:PORT", port
+  conflicts, a Rosetta note, update and rollback notices, and Open Logs.
+- It polls the daemon (`/v1/status`, `/v1/containers`). That polling does not
+  count as Docker activity: idle stop fired with the app running (see core.sh).
+- **Not verified visually:** screenshots need Screen Recording permission,
+  which this session lacks. Please open the menu and check it.
+
+### SBOM and vulnerability gate (`make sbom scan`)
+
+```
+guest         637 packages      (Alpine packages, Docker static binaries' Go modules, kernel modules)
+host-tools    268 packages      (gvproxy, docker CLI, compose, buildx, osxkeychain)
+rust          141 packages      (Cargo.lock)
+== grype: guest        critical+high with fix: 14
+== grype: host-tools   critical+high with fix: 19
+== grype: rust         critical+high with fix: 0
+scan: FAILED
+```
+
+The gate works, and it currently **blocks a release**. All the findings are
+Go modules inside upstream binaries: `golang.org/x/net` v0.55–0.59 and
+`go-jose` in Docker/containerd, and the Go 1.27.1 stdlib plus `moby/go-archive`
+in gvproxy/compose/buildx. Fixing them needs newer upstream releases (bump in
+`components.lock.toml`) or reviewed entries in `security/triage.toml` (each
+with a reason, a reviewer and an expiry). A maintainer has to make those
+decisions; nothing was auto-triaged. The grype DB takes about 3 GB in
+`~/Library/Caches/grype` and was deleted after the scan because the disk was full.
+
+## Adversarial review (between M5 and M6)
+
+A background workflow ran 6 independent reviewers, one per dimension: update
+security, FFI and threading, daemon lifecycle, guest scripts, agent protocol,
+and CLI host safety. Each finding of medium severity or above was then checked
+by a separate skeptic told to refute it. **21 of 22 were confirmed. All 21 are
+fixed** (commit `fix: address adversarial review findings`). Highlights:
+
+| Severity | Finding | Fix (and how it was verified) |
+| --- | --- | --- |
+| High | The menu-bar app's 3 s Docker poll reset the idle timer, so the VM never idle-stopped | The app polls the daemon's quiet `/v1/containers`; idle stop counts only connections that moved data. core.sh "idle stop fired" with the app running |
+| High | `-p 127.0.0.1:X:Y` ports were forwarded but unreachable (DNAT only matches locally) | The agent splices `192.168.127.2:X` to the container. core.sh: 127.0.0.1-bound port returns 200 |
+| Medium | Host-side boot errors blacklisted a new guest image | Only image faults roll back |
+| Medium | Concurrent update applies shared a work dir | Apply lock + unique dir + cleanup |
+| Medium | No download size cap | Signed sizes required; `--max-filesize`. update.sh "oversized artifact rejected" |
+| Medium | An older manifest could replace a newer staged update | Newest of current/staged is "installed"; `stage` refuses older |
+| Medium | Failed or rolled-back versions were re-downloaded and re-applied | Blocked list. update.sh verifies both |
+| Medium | The e2e update test polluted the real `~/.sparrowed` | Isolated home, test-only `0.0.x-e2e` versions; the real install state was cleaned up |
+| Medium | Raising `vm.disk_max` never grew the filesystem | `resize2fs` online. Verified 62.4G → 64.4G |
+| Medium | Data disk: no fsck; mount errors hidden | `e2fsck -p` first; real error shown; `mount-ro` at shutdown |
+| Medium | dockerd killed about 6 s into shutdown | `retry=TERM/20/KILL/5`, `shutdown-timeout: 15`. Verified a SIGTERM handler that takes 8 s completes |
+| Medium | uninstall could delete arbitrary dirs via `SPARROWED_HOME`, or touch the global LaunchAgent/context/app | Allowlist; refuses `/` and `$HOME`; ownership checks (unit tests) |
+| Medium | `config set key ""` silently unset (`files.shares ""` re-shared all of `$HOME`) | Empty values rejected; `files.shares none` |
+| Medium | Accept loops died on EMFILE | Back off and continue; open-file limit 10240 |
+| Medium | Port events lost in bursts or on reconnect | Authoritative snapshots + reconcile |
+| Low | Duration overflow panic; unpinned build tools; `--system-socket` overwrote other tools' links | Fixed |
+
+Further bugs found while verifying the fixes, and fixed:
+- `docker compose build` left BuildKit session connections open forever, which
+  also blocked idle stop. The proxy now detects a client that hung up, and
+  idle accounting ignores silent connections.
+- `sparrowed status | head` panicked on the broken pipe.
+
+### Open: one unexplained agent failure
+
+While verifying fixes, the guest agent **once** stopped answering 20 s after a
+boot. The daemon got one non-JSON line on the control channel, then could not
+reconnect, and the VM had to be force-stopped. It **did not reproduce** in a
+later soak (2 restarts with disk growth and slow-stopping containers, 12 rounds
+of mixed API traffic, 0 errors). Killing the agent on purpose shows
+supervise-daemon restarts it within about 1.5 s and the daemon reconnects.
+
+Mitigations:
+- the agent runs on two threads, so a single blocking call cannot stall both listeners;
+- agent panics are written to the kernel log, so they land in `console.log`;
+- the daemon logs the offending bytes when it gets a bad control message.
+
+If it happens again, `console.log` and `sparrowedd.log` will show the cause.

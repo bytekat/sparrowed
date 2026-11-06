@@ -15,6 +15,33 @@ keep using the normal `docker` and `docker compose` commands.
   `aarch64-unknown-linux-musl` target, `zig` + `cargo-zigbuild`, `minisign`,
   `syft`, `grype`, `cargo-deny`, `cargo-audit` (all from Homebrew)
 
+## Using it
+
+```sh
+sparrowed setup                     # Docker context `sparrowed`, CLI plugins, start at login, Rosetta check
+docker --context sparrowed run --rm hello-world
+docker context use sparrowed        # or make it your default
+sparrowed status                    # state, versions, resources, published ports
+sparrowed logs -f                   # daemon log  (-s console | gvproxy)
+sparrowed config show               # effective settings (sized for your Mac)
+sparrowed config set vm.memory 4GiB # every key: see `config show`
+sparrowed stop | start | restart    # the VM also starts on the first docker command
+sparrowed update | rollback         # signed guest/app updates, A/B slots
+sparrowed doctor                    # checks and advice
+sparrowed reset                     # delete all images, containers, volumes
+sparrowed uninstall                 # asks before deleting the data disk
+```
+
+- Published ports listen on `127.0.0.1` only; opt in to LAN access with
+  `sparrowed config set network.expose_to_lan true`.
+- `$HOME`, `/private/tmp` and `/private/var/folders` are shared at the same
+  paths, so `-v $(pwd):/app` just works. Narrow it with `files.shares`.
+- `--platform linux/amd64` images run through Rosetta.
+- The VM stops after 15 minutes without containers or Docker activity and
+  starts again on the next `docker` command.
+- File-change events do not cross into containers: use polling for hot reload
+  (`CHOKIDAR_USEPOLLING=true`, `WATCHPACK_POLLING=true`).
+
 ## Building
 
 ```sh
@@ -22,10 +49,13 @@ make build          # host binaries (+ ad-hoc codesign of sparrowedd with the vi
 make agent          # guest agent (static musl)
 make guest          # guest image: kernel Image, initramfs, root.erofs (needs a Linux container runtime)
 make test lint
+make install-dev    # install the dev build into ~/.sparrowed
+make e2e            # Mac-only end-to-end suite (boots VMs)
+make sbom scan      # SBOMs + vulnerability gate
 ```
 
 Every third-party artifact version and sha256 lives in `components.lock.toml`.
 
 ## License
 
-Apache-2.0 (proposed; see the open decisions table).
+Apache-2.0 (see `LICENSE`; to be confirmed, see `docs/DECISIONS.md`).

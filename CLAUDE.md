@@ -77,7 +77,7 @@ make guest          # build kernel Image, initramfs, root.erofs (needs a Linux c
 make fetch-guest    # download CI-built guest image instead
 make test           # unit tests (cargo test --workspace)
 make lint           # cargo fmt --check, clippy -D warnings, cargo-deny, cargo-audit
-make e2e            # Mac-only end-to-end suite (boots the VM)
+make e2e            # Mac-only end-to-end suite: tests/e2e/{core,update,fresh-install,app-update}.sh
 make sbom scan      # syft SBOM + grype scan of guest image and bundled binaries
 ```
 Create these targets in M0 if they don't exist; keep this list in sync with the Makefile.

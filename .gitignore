@@ -5,3 +5,4 @@
 /tests/keys/
 *.minisig.tmp
 .DS_Store
+/app/src-tauri/gen/

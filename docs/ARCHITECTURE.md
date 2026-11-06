@@ -100,7 +100,7 @@ One user-level daemon, **`sparrowedd`**, owns the VM. The CLI and the menu-bar a
 | --- | --- | --- |
 | `sparrowedd` | Rust (tokio) | VM lifecycle through Apple's Virtualization framework ([`objc2-virtualization`](https://docs.rs/crate/objc2-virtualization/latest)), Docker socket proxy, port-forward control, sleep/wake handling, updater, IPC API. Runs as a launchd LaunchAgent. |
 | `sparrowed` CLI | Rust (clap) | `setup`, `start`, `stop`, `status`, `logs`, `config`, `update`, `rollback`, `reset`, `doctor`, `uninstall` |
-| Sparrowed.app | Tauri 2 (Rust + small web UI) | Menu-bar icon: engine state, start/stop, containers grouped by Compose project, CPU/RAM/disk use, update notices. Talks to `sparrowedd` over IPC and to Docker through `bollard`. |
+| Sparrowed.app | Tauri 2 (Rust + small web UI) | Menu-bar icon: engine state, start/stop, containers grouped by Compose project, CPU/RAM/disk use, update notices. Talks only to `sparrowedd` over IPC: `/v1/status` and `/v1/containers`. The daemon answers the latter without counting it as Docker activity and without booting a stopped VM, so the app never keeps the VM awake. |
 | `gvproxy` | Go, from [gvisor-tap-vsock](https://github.com/containers/gvisor-tap-vsock) (Apache-2.0); pinned prebuilt binary | User-mode network stack, DNS, port forwarding |
 | Bundled client tools | Upstream static binaries | `docker` CLI, `compose` and `buildx` plugins, `docker-credential-osxkeychain` |
 
@@ -131,10 +131,10 @@ All VZ objects are created and used on one serial dispatch queue owned by a dedi
 - `GET /v1/status`
 - `POST /v1/start` · `POST /v1/stop` · `POST /v1/restart`
 - `GET /v1/config` · `PATCH /v1/config`
-- `GET /v1/ports`
+- `GET /v1/ports` · `GET /v1/containers` (for the menu-bar app; quiet, never boots the VM)
 - `GET /v1/logs?follow=true`
-- `GET /v1/update` · `POST /v1/update/apply` · `POST /v1/update/rollback`
-- `POST /v1/reset`
+- `GET /v1/update` · `POST /v1/update/check` · `POST /v1/update/apply` · `POST /v1/update/rollback`
+- `POST /v1/reset` (requires `confirm_wipe_data: true`) · `POST /v1/shutdown`
 
 **Files on disk**
 
@@ -167,7 +167,7 @@ Networking runs in user mode through gvproxy, published ports are bound to `loca
 2. `sparrowedd` calls gvproxy's forwarder API to expose `127.0.0.1:<port>` and `[::1]:<port>` (macOS resolves `localhost` to `::1` first) → `192.168.127.2:<port>`, and unexposes them when the container stops.
 3. If a port is already taken on the Mac, `sparrowed status` and the menu-bar app name the container and the port.
 
-Ports bind to **127.0.0.1 even when `compose.yaml` asks for 0.0.0.0**. Exposing them to the LAN is opt-in (`network.expose_to_lan = true`). TCP is required for v1; UDP ships if gvproxy's forwarder supports it cleanly (verify in M3).
+Ports bind to **127.0.0.1 even when `compose.yaml` asks for 0.0.0.0**. Ports a container publishes on `127.0.0.1`, `::1`, `::` or another specific address only get Docker DNAT rules for local traffic, so the agent splices `192.168.127.2:<port>` to the container's own address. Hardening idioms like `127.0.0.1:5432:5432` therefore work too. If incremental port events may have been lost, the agent sends a full snapshot after each `hello` and whenever its event queue lags, and the daemon reconciles against it. Exposing them to the LAN is opt-in (`network.expose_to_lan = true`). TCP is required for v1; UDP ships if gvproxy's forwarder supports it cleanly (verify in M3).
 
 **Shared folders (virtiofs)**
 
@@ -192,7 +192,7 @@ Sparrowed sizes itself on first run, starts the VM only when Docker is used, and
 | `vm.cpus` | min(4, host cores ÷ 2) | 4 | Leaves headroom for macOS, the editor and terminal agents |
 | `vm.memory` | 37.5% of RAM, clamped to 2–8 GiB | 3 GiB | Keeps the Mac out of swap with other tools open |
 | `vm.start` | `on-demand`: the first Docker API call boots the VM | — | Uses no VM memory until containers are needed |
-| `vm.idle_stop` | 15 min with no running containers and no API connections | — | Returns all VM memory to macOS |
+| `vm.idle_stop` | 15 min with no running containers and no API connection that moved data in that window | — | Returns all VM memory to macOS. A connection left open but silent, such as a finished client's BuildKit session or a quiet `docker events`, does not keep the VM up |
 | Guest swap | zram, 25% of VM memory, zstd | 768 MiB | Absorbs spikes without disk swapping |
 | `vm.disk_max` | 64 GiB sparse | — | Uses only the space actually written |
 | Container logs | `local` driver, 10 MB × 3 files per container | — | Logs can't fill the disk |
@@ -342,7 +342,7 @@ install.sh                         + install.sh.minisig
 
 **Installing without notarization**
 
-- **Primary:** `curl -fsSL https://<domain>/install.sh | sh`. It downloads the app bundle, verifies the minisign signature, installs into `~/.sparrowed` and `~/Applications/Sparrowed.app`, ad-hoc signs `sparrowedd` with the entitlement, registers the LaunchAgent and runs `sparrowed setup`.
+- **Primary:** `curl -fsSL https://<domain>/install.sh | sh`. The script itself is signed (`install.sh.minisig`) and pins the sha256 of the app archive. A fresh Mac has no Ed25519 verifier, so the archive's minisign signature is checked only when `minisign` is installed; everything after installation goes through the compiled-in key. It downloads the app bundle, verifies the minisign signature, installs into `~/.sparrowed` and `~/Applications/Sparrowed.app`, ad-hoc signs `sparrowedd` with the entitlement, registers the LaunchAgent and runs `sparrowed setup`.
 - **Homebrew:** [official casks must now pass Gatekeeper checks](https://github.com/orgs/Homebrew/discussions/7050), so an unsigned app can't be an official cask. Use a project tap with a **formula that builds from source** instead, and move to an official cask after notarization.
 - **Uninstall:** `sparrowed uninstall` removes everything, and asks before deleting the Docker data disk.
 
@@ -411,21 +411,21 @@ sparrowed/
 
 End-to-end tests can't run on GitHub-hosted runners: [arm64 macOS runners don't support nested virtualization](https://docs.github.com/ru/actions/reference/github-hosted-runners-reference). If a self-hosted Mac runner is added later, run it only on `main` and tags, never on pull requests from forks.
 
-**End-to-end checklist (v1.0 gate)**
+**End-to-end checklist (v1.0 gate)**: `make e2e`. Results from the reference M1 are in `docs/EVIDENCE.md`.
 
-- [ ] Fresh install, then `docker run --rm hello-world` succeeds in under 60 s, including the first image download
-- [ ] Cold start to Docker ready in 3 s or less; `hello-world` from a stopped VM in under 5 s
-- [ ] Sample Compose app (web + Postgres + Redis): `curl localhost:8080` returns 200
-- [ ] Bind mount: Mac edits appear in the container, and container writes appear on the Mac, at the same absolute path
-- [ ] `docker run --platform linux/amd64 alpine uname -m` prints `x86_64`
-- [ ] Published ports listen on 127.0.0.1 only (`lsof -iTCP -sTCP:LISTEN`)
-- [ ] Idle stop fires (timeout set to 1 minute in the test), and the next `docker ps` boots the VM again
-- [ ] Clock drift under 2 s after sleep and wake (manual: `pmset sleepnow`)
-- [ ] Guest upgrade from slot A to B succeeds against a local manifest server signed with the test key
-- [ ] The updater rejects a bad sha256, a bad signature, an expired manifest and a downgrade
-- [ ] A deliberately broken guest image triggers automatic rollback to the previous slot
-- [ ] Idle memory: `sparrowedd` + `gvproxy` under 60 MB; a stopped VM holds no memory
-- [ ] `sparrowed reset` and `sparrowed uninstall` leave nothing behind except what the user chose to keep
+- [x] Fresh install, then `docker run --rm hello-world` succeeds in under 60 s, including the first image download. 10 s from a local release server (`fresh-install.sh`).
+- [x] Cold start to Docker ready in 3 s or less (0.97–1.32 s); `hello-world` from a stopped VM in under 5 s (1.2 s).
+- [x] Sample Compose app (web + Postgres + Redis): `curl localhost:8080` returns 200.
+- [x] Bind mount: Mac edits appear in the container, and container writes appear on the Mac, at the same absolute path. In-place edits show up within about 1 s (FUSE attribute cache).
+- [x] `docker run --platform linux/amd64 alpine uname -m` prints `x86_64`.
+- [x] Published ports listen on 127.0.0.1 only (`lsof -iTCP -sTCP:LISTEN`), also `[::1]`.
+- [x] Idle stop fires (timeout set to 1 minute in the test), and the next `docker ps` boots the VM again.
+- [ ] Clock drift under 2 s after sleep and wake (manual: `pmset sleepnow`). **Not run overnight** (it would sleep the Mac). Drift correction is tested by skewing the guest clock by 1 h; wake detection has a unit test.
+- [x] Guest upgrade from slot A to B succeeds against a local manifest server signed with the test key.
+- [x] The updater rejects a bad sha256, a bad signature, an expired manifest and a downgrade (plus an oversized artifact and an untrusted key).
+- [x] A deliberately broken guest image triggers automatic rollback to the previous slot.
+- [x] Idle memory: `sparrowedd` + `gvproxy` under 60 MB (19–30 MB); a stopped VM holds no memory.
+- [x] `sparrowed reset` and `sparrowed uninstall` leave nothing behind except what the user chose to keep.
 
 ## Open decisions and risks
 
@@ -450,7 +450,9 @@ Each risk below has a fallback, and none blocks starting M0. Claude Code should 
 | Custom domain for R2 | Small yearly cost | GitHub Releases as the primary channel | **M5, provisional:** no domain yet, so the default `update.url` is GitHub Releases (`…/releases/latest/download`, where the manifest asset is named `manifest-<channel>.json` because asset names cannot contain `/`). Switch `DEFAULT_UPDATE_URL` to the R2 domain once it exists; the `channels/<channel>/manifest.json` layout is supported for it. |
 | Download client | A TLS stack and HTTP client in the daemon | — | **Decided M5:** shell out to `/usr/bin/curl` (`--proto =https`, system trust store); every artifact is checked against its sha256 anyway. `.zst` artifacts are decoded with the pure-Rust `ruzstd`. |
 | Kernel CVE volume | Noisy scans, alert fatigue | Track `linux-lts` bumps plus reachability triage | Ongoing |
-| Name and license | "Sparrowed" may clash; license unconfirmed | Rename before v1.0; Apache-2.0 suggested | Before M6 |
+| Name and license | "Sparrowed" may clash; license unconfirmed | Rename before v1.0; Apache-2.0 suggested | **M6, to confirm:** renamed from Berth to Sparrowed; Apache-2.0 `LICENSE` added. No trademark search done. |
+| Release signing key | — | — | **Open:** `RELEASE_KEYS` is empty, so the client rejects every manifest until the key is generated in the GitHub `release` environment. |
+| Upstream Go CVEs in bundled binaries | The scan gate blocks a release | Bump versions or triage by reachability | **Open (M6 scan):** 14 guest and 19 host-tool Critical/High findings with fixes, all Go modules inside Docker/containerd/gvproxy/compose/buildx. Needs newer upstream releases or reviewed `security/triage.toml` entries. |
 
 ## Sources
 

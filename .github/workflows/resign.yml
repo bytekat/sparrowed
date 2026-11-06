@@ -1,0 +1,37 @@
+# Weekly: re-sign both channel manifests with a fresh 14-day expiry so a
+# stale or frozen mirror cannot silently hold users back.
+name: resign
+on:
+  schedule:
+    - cron: "41 3 * * 1"
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  resign:
+    runs-on: ubuntu-24.04
+    environment: release
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y minisign jq
+      - env:
+          MINISIGN_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
+          BASE: ${{ vars.DOWNLOAD_BASE_URL }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_ACCOUNT_ID: ${{ vars.R2_ACCOUNT_ID }}
+          R2_BUCKET: ${{ vars.R2_BUCKET }}
+        run: |
+          set -eu
+          umask 077
+          printf '%s\n' "$MINISIGN_KEY" > key
+          mkdir -p out/channels
+          for ch in stable beta; do
+            mkdir -p "out/channels/$ch"
+            curl -fsSL "$BASE/channels/$ch/manifest.json" -o cur.json || continue
+            now=$(date -u +%Y-%m-%dT%H:%M:%SZ); exp=$(date -u -d '+14 days' +%Y-%m-%dT%H:%M:%SZ)
+            jq --arg i "$now" --arg e "$exp" '.issued_at=$i | .expires_at=$e' cur.json > "out/channels/$ch/manifest.json"
+            release/sign.sh key "out/channels/$ch/manifest.json"
+          done
+          rm -f key
+          release/upload-r2.sh out
