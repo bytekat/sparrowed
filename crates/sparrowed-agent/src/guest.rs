@@ -144,8 +144,12 @@ async fn control_conn(stream: VsockStream, shared: Arc<Shared>) {
 
     let writer = tokio::spawn(async move {
         while let Some(msg) = out_rx.recv().await {
-            let Ok(line) = control::encode(&msg) else {
-                continue;
+            let line = match control::encode(&msg) {
+                Ok(l) => l,
+                Err(e) => {
+                    warn!(error = %e, "dropping a control message that cannot be encoded");
+                    continue;
+                }
             };
             if wr.write_all(&line).await.is_err() {
                 break;
@@ -204,26 +208,27 @@ async fn control_conn(stream: VsockStream, shared: Arc<Shared>) {
         };
         let is_hello = matches!(req.call, Call::Hello { .. });
         let shutdown = matches!(req.call, Call::Shutdown);
-        let outcome = match handle(req.call, &shared).await {
-            Ok(r) => Outcome::Result(r),
-            Err(e) => Outcome::Error(format!("{e:#}")),
-        };
-        if out_tx
-            .send(GuestMessage::Response(Response {
-                id: req.id,
-                outcome,
-            }))
-            .await
-            .is_err()
-        {
-            break;
-        }
-        if is_hello {
-            resync(&shared, &out_tx).await;
-        }
-        if shutdown {
-            tokio::spawn(power_off());
-        }
+        // Each request runs in its own task (responses carry ids), so a slow
+        // fstrim or stats call never delays shutdown or set_time.
+        let (sh, tx) = (shared.clone(), out_tx.clone());
+        tokio::spawn(async move {
+            let outcome = match handle(req.call, &sh).await {
+                Ok(r) => Outcome::Result(r),
+                Err(e) => Outcome::Error(format!("{e:#}")),
+            };
+            let _ = tx
+                .send(GuestMessage::Response(Response {
+                    id: req.id,
+                    outcome,
+                }))
+                .await;
+            if is_hello {
+                resync(&sh, &tx).await;
+            }
+            if shutdown {
+                tokio::spawn(power_off());
+            }
+        });
     }
     forward.abort();
     drop(out_tx);
@@ -426,6 +431,13 @@ async fn docker_watch(shared: Arc<Shared>) {
             .lock()
             .map(|mut p| std::mem::take(&mut *p).into_values().flatten().collect())
             .unwrap_or_default();
+        // dockerd is gone: drop every loopback splice too (containers get new
+        // addresses when they come back).
+        if let Ok(mut s) = shared.splices.lock() {
+            for t in std::mem::take(&mut *s).into_values().flatten() {
+                t.abort();
+            }
+        }
         for mut p in stale {
             p.action = PortAction::Remove;
             let _ = shared.events.send(Event::Port(p));
@@ -508,7 +520,11 @@ async fn container_started(shared: &Shared, id: &str) {
     let tasks: Vec<_> = splices.into_iter().map(spawn_splice).collect();
     if !tasks.is_empty() {
         if let Ok(mut s) = shared.splices.lock() {
-            s.insert(id.to_string(), tasks);
+            if let Some(old) = s.insert(id.to_string(), tasks) {
+                for t in old {
+                    t.abort();
+                }
+            }
         }
     }
     for p in ports {
@@ -522,24 +538,48 @@ async fn container_started(shared: &Shared, id: &str) {
 /// only applies to locally (e.g. `-p 127.0.0.1:5432:5432`).
 fn spawn_splice(s: docker::Splice) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
-        let listener = match tokio::net::TcpListener::bind((GUEST_IP, s.host_port)).await {
-            Ok(l) => l,
-            Err(e) => {
-                warn!(port = s.host_port, error = %e, "cannot splice loopback-bound port");
-                return;
+        // Retry: a previous splice for this port may still be shutting down.
+        let mut tries = 0;
+        let listener = loop {
+            match tokio::net::TcpListener::bind((GUEST_IP, s.host_port)).await {
+                Ok(l) => break l,
+                Err(e) if tries < 20 => {
+                    tries += 1;
+                    if tries == 1 {
+                        debug!(port = s.host_port, error = %e, "splice bind failed; retrying");
+                    }
+                    tokio::time::sleep(Duration::from_millis(250)).await;
+                }
+                Err(e) => {
+                    warn!(port = s.host_port, error = %e, "cannot splice loopback-bound port");
+                    return;
+                }
             }
         };
         info!(port = s.host_port, target = %format!("{}:{}", s.container_ip, s.container_port), "splicing loopback-bound port");
+        // Connections live in a JoinSet owned by this task, so aborting the
+        // splice (container stopped) also closes its connections.
+        let mut conns = tokio::task::JoinSet::new();
         loop {
-            let Ok((mut inbound, _)) = listener.accept().await else {
-                continue;
-            };
-            let target = format!("{}:{}", s.container_ip, s.container_port);
-            tokio::spawn(async move {
-                if let Ok(mut out) = tokio::net::TcpStream::connect(&target).await {
-                    let _ = tokio::io::copy_bidirectional(&mut inbound, &mut out).await;
+            tokio::select! {
+                accepted = listener.accept() => {
+                    let mut inbound = match accepted {
+                        Ok((c, _)) => c,
+                        Err(e) => {
+                            warn!(port = s.host_port, error = %e, "splice accept failed");
+                            tokio::time::sleep(Duration::from_millis(200)).await;
+                            continue;
+                        }
+                    };
+                    let target = format!("{}:{}", s.container_ip, s.container_port);
+                    conns.spawn(async move {
+                        if let Ok(mut out) = tokio::net::TcpStream::connect(&target).await {
+                            let _ = tokio::io::copy_bidirectional(&mut inbound, &mut out).await;
+                        }
+                    });
                 }
-            });
+                Some(_) = conns.join_next(), if !conns.is_empty() => {}
+            }
         }
     })
 }

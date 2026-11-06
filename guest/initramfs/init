@@ -67,21 +67,27 @@ if wait_for_block "$data_dev"; then
 		chroot /newroot /sbin/e2fsck -p "$data_dev" >/dev/null 2>&1
 		rc=$?
 		if [ $rc -ge 4 ]; then
-			fail "the data disk has filesystem errors e2fsck -p could not repair (exit $rc); your data is untouched. Run 'sparrowed doctor' for recovery steps."
+			fail "[data-disk] the data disk has filesystem errors e2fsck -p could not repair (exit $rc); your data is untouched (see 'Data disk recovery' in the README)"
 		fi
 		[ $rc -ne 0 ] && log "e2fsck repaired the data disk (exit $rc)"
 		err=$(mount -t ext4 -o noatime "$data_dev" /newroot/mnt/data 2>&1) ||
-			fail "cannot mount the data disk: $err"
+			fail "[data-disk] cannot mount the data disk: $err"
 	else
-		nonzero=$(dd if="$data_dev" bs=1048576 count=4 2>/dev/null | tr -d '\000' | head -c 1 | wc -c)
+		# Fail closed: only a fully readable, all-zero start counts as blank.
+		dd if="$data_dev" of=/blank.chk bs=1048576 count=4 2>/dev/null ||
+			fail "[data-disk] cannot read $data_dev; not formatting it"
+		[ "$(wc -c </blank.chk)" -eq 4194304 ] ||
+			fail "[data-disk] short read from $data_dev; not formatting it"
+		nonzero=$(tr -d '\000' </blank.chk | head -c 1 | wc -c)
+		rm -f /blank.chk
 		if [ "$nonzero" -ne 0 ]; then
-			fail "data disk $data_dev is not ext4 (${fstype:-unknown}) and not blank; refusing to format it"
+			fail "[data-disk] data disk $data_dev is not ext4 (${fstype:-unknown}) and not blank; refusing to format it"
 		fi
 		log "formatting blank data disk $data_dev"
 		chroot /newroot /sbin/mkfs.ext4 -q -F -L sparrowed-data -m 0 \
 			-E lazy_itable_init=1,lazy_journal_init=1,nodiscard "$data_dev" ||
-			fail "mkfs.ext4 on $data_dev failed"
-		mount -t ext4 -o noatime "$data_dev" /newroot/mnt/data || fail "cannot mount data disk after formatting"
+			fail "[data-disk] mkfs.ext4 on $data_dev failed"
+		mount -t ext4 -o noatime "$data_dev" /newroot/mnt/data || fail "[data-disk] cannot mount data disk after formatting"
 	fi
 	umount /newroot/proc
 	umount /newroot/dev

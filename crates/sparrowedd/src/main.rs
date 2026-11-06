@@ -79,6 +79,9 @@ async fn run(paths: Paths, host: HostInfo, config: sparrowed_core::Config) -> Re
         memory_mib = config.vm.memory_bytes >> 20,
         "sparrowedd starting"
     );
+    if let Some(note) = update::check_app_update_health(&paths) {
+        tracing::warn!(%note, "app update rollback");
+    }
     let ipc_listener = bind_private(&paths.daemon_socket()).await?;
     let docker_listener = bind_private(&paths.docker_socket()).await?;
     std::fs::write(paths.daemon_pid(), std::process::id().to_string())?;
@@ -103,6 +106,8 @@ async fn run(paths: Paths, host: HostInfo, config: sparrowed_core::Config) -> Re
     });
     tokio::spawn(engine::idle_watch(engine.clone()));
     tokio::spawn(update::Updater::auto_loop(engine.clone()));
+    // Serving: a just-installed app update is good.
+    update::app_update_succeeded(&paths);
 
     let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     tokio::select! {

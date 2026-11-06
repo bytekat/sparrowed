@@ -193,13 +193,11 @@ pub fn verify_manifest(
         };
         if newer {
             let min_app = parse_version(&g.min_app)?;
-            // The app that will run the guest: the offered app if any.
-            let effective_app = offer
-                .app
-                .as_ref()
-                .and_then(|a| parse_version(&a.version).ok())
-                .unwrap_or(app_installed);
-            if effective_app < min_app {
+            // The app that will boot the guest is the one running now: guest
+            // updates are applied on the next VM start, app updates only when
+            // the engine is stopped, so an offered app may not be installed
+            // in time.
+            if app_installed < min_app {
                 return Err(UpdateError::AppTooOld {
                     guest: g.version.clone(),
                     min_app: g.min_app.clone(),

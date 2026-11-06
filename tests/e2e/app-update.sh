@@ -43,7 +43,8 @@ trap 'kill $srv 2>/dev/null; "$S" uninstall --yes --delete-data >/dev/null 2>&1 
 sleep 1
 mkdir -p "$SPARROWED_HOME"
 printf '[update]\nurl = "http://127.0.0.1:%s"\nauto = false\n' "$PORT" >"$SPARROWED_HOME/config.toml"
-SPARROWED_INSTALL_ALLOW_LOCALHOST_HTTP=1 SPARROWED_SETUP_ARGS="--no-use-context --no-launch-agent" sh "$REL/install.sh" >/dev/null 2>&1 </dev/null
+env PATH=/usr/bin:/bin:/usr/sbin:/sbin SPARROWED_INSTALL_ALLOW_LOCALHOST_HTTP=1 \
+	SPARROWED_SETUP_ARGS="--no-use-context --no-launch-agent" sh "$REL/install.sh" >/dev/null 2>&1 </dev/null
 "$S" start >/dev/null
 "$SPARROWED_HOME/bin/docker" --context sparrowed run -d --name busy alpine:3.24 sleep 600 >/dev/null
 before=$("$S" status | sed -n 's/^Versions: *sparrowedd \([^ ]*\).*/\1/p')

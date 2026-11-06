@@ -235,7 +235,12 @@ impl Vm {
         match rx.recv_timeout(START_TIMEOUT) {
             Ok(Ok(())) => Ok(this),
             Ok(Err(e)) => Err(VmError::Start(e)),
-            Err(_) => Err(VmError::Timeout(START_TIMEOUT)),
+            Err(_) => {
+                // Do not leave a half-started VM behind (it would keep the
+                // data disk open): stop it before reporting the timeout.
+                let _ = this.force_stop(Duration::from_secs(10));
+                Err(VmError::Timeout(START_TIMEOUT))
+            }
         }
     }
 

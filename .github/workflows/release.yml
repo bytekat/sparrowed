@@ -1,7 +1,11 @@
-# Release: build host binaries on macos-14 and the guest on ubuntu-24.04-arm,
-# SBOM + vulnerability gate, then (after approval of the protected `release`
-# environment) sign with minisign and upload to R2, publishing to the beta
-# channel first. Promote to stable with the `promote` input after 48 h.
+# Release (tag vX.Y.Z): build host binaries on macos-14 and the guest on
+# ubuntu-24.04-arm, SBOM + vulnerability gate, then (after approval of the
+# protected `release` environment) sign with minisign and publish to R2 and
+# GitHub Releases (the mirror), on the beta channel.
+#
+# Promote (manual dispatch with promote=true and tag=vX.Y.Z, after 48 h on
+# beta): verify the beta manifest, re-sign it for stable, upload only
+# channels/stable/.
 name: release
 on:
   push:
@@ -9,15 +13,20 @@ on:
   workflow_dispatch:
     inputs:
       promote:
-        description: "Promote this tag's beta manifest to stable"
+        description: "Promote the beta manifest of `tag` to stable"
         type: boolean
-        default: false
+        default: true
+      tag:
+        description: "Release tag to promote, e.g. v0.2.0"
+        type: string
+        required: true
 permissions:
   contents: write
   id-token: write
   attestations: write
 jobs:
   guest:
+    if: github.event_name == 'push'
     runs-on: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@v4
@@ -25,74 +34,136 @@ jobs:
         with:
           targets: aarch64-unknown-linux-musl
       - run: sudo apt-get update && sudo apt-get install -y musl-tools zstd qemu-system-arm
-      - run: cargo build -p sparrowed-agent --target aarch64-unknown-linux-musl --profile release-agent
       - run: make build/lock.env && make guest KEEP_ROOTFS=1 CONTAINER=docker CONTAINER_CONTEXT=
       - run: make check-kernel-selftest
       - run: ./tests/smoke/qemu-smoke.sh build/guest
       - uses: anchore/sbom-action/download-syft@v0
       - uses: anchore/scan-action/download-grype@v6
-      - run: mkdir -p build/host-tools && make sbom && make scan
+      # Scan everything the release ships: guest, bundled host tools, Rust deps (daemon + app).
+      - run: make host-tools && make sbom && make scan
       - uses: actions/attest-build-provenance@v2
         with:
           subject-path: build/guest/dist/*.zst
       - uses: actions/upload-artifact@v4
         with:
           name: guest
-          path: |
-            build/guest/dist/
-            build/guest/manifest.json
-            build/sbom/
+          path: build/guest/
   app:
+    if: github.event_name == 'push'
     runs-on: macos-14
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - run: brew install zstd
+      - run: |
+          v=${GITHUB_REF_NAME#v}
+          echo "SPARROWED_VERSION=$v" >> "$GITHUB_ENV"
+          cargo_v=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          [ "$v" = "$cargo_v" ] || { echo "tag $v != workspace version $cargo_v"; exit 1; }
       - run: make release && make host-tools
       - run: cd app/src-tauri && cargo build --release --features custom-protocol
       - run: |
-          v=${GITHUB_REF_NAME#v}
-          release/package-app.sh app/src-tauri/target/release/sparrowed-app "$v" build/dist
-          release/package.sh "$v" target/release build/host-tools build/dist/Sparrowed.app build/release/app/$v
+          release/package-app.sh app/src-tauri/target/release/sparrowed-app "$SPARROWED_VERSION" build/dist
+          release/package.sh "$SPARROWED_VERSION" target/release build/host-tools build/dist/Sparrowed.app "build/release/app/$SPARROWED_VERSION"
       - uses: actions/attest-build-provenance@v2
         with:
-          subject-path: build/release/app/*/*.tar.zst
+          subject-path: build/release/app/*/*.tar.xz
       - uses: actions/upload-artifact@v4
         with:
           name: app
-          path: build/release/
+          path: build/release/app/
   publish:
+    if: github.event_name == 'push'
     needs: [guest, app]
     runs-on: ubuntu-24.04
     environment: release
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
-      - run: sudo apt-get update && sudo apt-get install -y minisign
+        with:
+          name: guest
+          path: dl/guest
+      - uses: actions/download-artifact@v4
+        with:
+          name: app
+          path: dl/app
+      - run: sudo apt-get update && sudo apt-get install -y minisign jq
       - env:
           MINISIGN_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
           BASE: ${{ vars.DOWNLOAD_BASE_URL }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -eu
+          test -f release/keys/current.pub || { echo "release/keys/current.pub missing (see release/keys/README.md)"; exit 1; }
           v=${GITHUB_REF_NAME#v}
-          gv=$(sed -n 's/.*"version": "\(.*\)",/\1/p' guest/build/guest/manifest.json | head -1)
+          gv=$(jq -r .version dl/guest/manifest.json)
+          [ -n "$gv" ] && [ "$gv" != null ] || { echo "no guest version"; exit 1; }
           out=build/publish
-          mkdir -p "$out/guest/$gv" "$out/channels/beta"
-          cp guest/build/guest/dist/*.zst "$out/guest/$gv/"
-          cp -R app/app "$out/"
+          mkdir -p "$out/guest/$gv" "$out/app/$v" "$out/channels/beta"
+          cp dl/guest/dist/*.zst "$out/guest/$gv/"
+          cp dl/app/$v/*.tar.xz "$out/app/$v/"
+          archive=$(ls "$out"/app/$v/*.tar.xz)
+          # Published guest artifacts are immutable: same version must mean same bytes.
+          for f in "$out"/guest/$gv/*.zst; do
+            if curl -fsSL "$BASE/guest/$gv/$(basename "$f")" -o existing 2>/dev/null; then
+              if [ "$(sha256sum < existing)" != "$(sha256sum < "$f")" ]; then
+                echo "guest $gv/$(basename "$f") already published with different bytes: bump guest/VERSION"; exit 1
+              fi
+            fi
+          done
           umask 077
           printf '%s\n' "$MINISIGN_KEY" > key
-          archive=$(ls "$out"/app/$v/*.tar.zst)
-          APP_VERSION=$v APP_ARCHIVE=$archive MIRRORS="https://github.com/${GITHUB_REPOSITORY}/releases/download/" \
+          MIRRORS="https://github.com/${GITHUB_REPOSITORY}/releases/download/" APP_VERSION=$v APP_ARCHIVE=$archive \
             release/make-manifest.sh beta "$BASE" "$out/guest/$gv" "$gv" > "$out/channels/beta/manifest.json"
           release/sign.sh key "$out/channels/beta/manifest.json"
           release/sign.sh key "$archive"
-          release/make-install.sh "$v" "$BASE/app/$v/$(basename "$archive")" "$archive" "$(tail -1 release/keys/current.pub 2>/dev/null || true)" > "$out/install.sh"
+          release/make-install.sh "$v" "$BASE/app/$v/$(basename "$archive")" "$archive" "$(tail -1 release/keys/current.pub)" > "$out/install.sh"
           release/sign.sh key "$out/install.sh"
           rm -f key
+          # GitHub Releases mirror (the client's fallback URLs: <mirror>guest-<v>/<file>, app-<v>/<file>).
+          gh release view "guest-$gv" >/dev/null 2>&1 || gh release create "guest-$gv" --title "guest $gv" --notes "Guest image $gv" "$out"/guest/$gv/*.zst
+          cp "$out/channels/beta/manifest.json" "$out/manifest-beta.json"
+          cp "$out/channels/beta/manifest.json.minisig" "$out/manifest-beta.json.minisig"
+          gh release create "app-$v" --title "sparrowed $v" --notes "sparrowed $v (beta)" --prerelease \
+            "$archive" "$archive.minisig" "$out/install.sh" "$out/install.sh.minisig" \
+            "$out/manifest-beta.json" "$out/manifest-beta.json.minisig"
       - env:
           AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
           R2_ACCOUNT_ID: ${{ vars.R2_ACCOUNT_ID }}
           R2_BUCKET: ${{ vars.R2_BUCKET }}
         run: release/upload-r2.sh build/publish
+  promote:
+    if: github.event_name == 'workflow_dispatch' && inputs.promote
+    runs-on: ubuntu-24.04
+    environment: release
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y minisign jq
+      - env:
+          MINISIGN_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
+          BASE: ${{ vars.DOWNLOAD_BASE_URL }}
+          TAG: ${{ inputs.tag }}
+          GH_TOKEN: ${{ github.token }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_ACCOUNT_ID: ${{ vars.R2_ACCOUNT_ID }}
+          R2_BUCKET: ${{ vars.R2_BUCKET }}
+        run: |
+          set -eu
+          case "$TAG" in v[0-9]*.[0-9]*.[0-9]*) ;; *) echo "tag must look like vX.Y.Z"; exit 1 ;; esac
+          v=${TAG#v}
+          curl -fsSL "$BASE/channels/beta/manifest.json" -o beta.json
+          curl -fsSL "$BASE/channels/beta/manifest.json.minisig" -o beta.json.minisig
+          minisign -V -p release/keys/current.pub -m beta.json -x beta.json.minisig
+          [ "$(jq -r .app.version beta.json)" = "$v" ] || { echo "beta is not $TAG"; exit 1; }
+          mkdir -p out/channels/stable
+          now=$(date -u +%Y-%m-%dT%H:%M:%SZ); exp=$(date -u -d '+14 days' +%Y-%m-%dT%H:%M:%SZ)
+          jq --arg i "$now" --arg e "$exp" '.channel="stable" | .issued_at=$i | .expires_at=$e' beta.json > out/channels/stable/manifest.json
+          umask 077; printf '%s\n' "$MINISIGN_KEY" > key
+          release/sign.sh key out/channels/stable/manifest.json
+          rm -f key
+          release/upload-r2.sh out
+          cp out/channels/stable/manifest.json manifest-stable.json
+          cp out/channels/stable/manifest.json.minisig manifest-stable.json.minisig
+          gh release edit "app-$v" --prerelease=false --latest
+          gh release upload "app-$v" manifest-stable.json manifest-stable.json.minisig --clobber

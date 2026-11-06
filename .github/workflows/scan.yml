@@ -7,7 +7,7 @@ on:
     - cron: "17 5 * * *"
   workflow_dispatch:
   pull_request:
-    paths: [components.lock.toml, Cargo.lock, security/triage.toml]
+    paths: [components.lock.toml, Cargo.lock, app/src-tauri/Cargo.lock, security/triage.toml]
 permissions:
   contents: read
   issues: write
@@ -24,15 +24,10 @@ jobs:
       - uses: anchore/sbom-action/download-syft@v0
       - uses: anchore/scan-action/download-grype@v6
       - run: cargo install cargo-audit --locked
-      - run: cargo audit
-      - run: cargo build -p sparrowed-agent --target aarch64-unknown-linux-musl --profile release-agent
+      - run: cargo audit && cargo audit --file app/src-tauri/Cargo.lock
       - run: make build/lock.env && make guest KEEP_ROOTFS=1 CONTAINER=docker CONTAINER_CONTEXT=
-      - run: |
-          # Linux runner: fetch the darwin host tools for the SBOM only.
-          mkdir -p build/host-tools
-          for c in gvproxy docker_compose docker_buildx docker_credential_osxkeychain; do
-            cargo xtask fetch "$c" "build/host-tools/$c"
-          done
+      # The darwin host tools exactly as shipped (for the SBOM only).
+      - run: make host-tools
       - run: make sbom
       - id: scan
         run: make scan

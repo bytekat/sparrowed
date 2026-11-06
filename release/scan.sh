@@ -7,7 +7,7 @@ cd "$(dirname "$0")/.."
 out=build/sbom
 cargo xtask grype-config >"$out/grype.yaml"
 rc=0
-for f in guest host-tools rust; do
+for f in guest kernel host-tools rust app; do
 	echo "== grype: $f"
 	if ! grype "sbom:$out/$f.spdx.json" -q -c "$out/grype.yaml" --only-fixed --fail-on high \
 		-o table --file "$out/$f.grype.txt"; then

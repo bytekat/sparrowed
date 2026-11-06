@@ -44,8 +44,10 @@ codesign:
 	@codesign -d --entitlements - $(TARGET_DIR)/sparrowedd 2>/dev/null | grep -q com.apple.security.virtualization \
 		&& echo "codesign: $(TARGET_DIR)/sparrowedd has the virtualization entitlement"
 
+# Native musl build on arm64 Linux (CI); zig-based cross build on macOS.
+AGENT_CARGO := $(if $(filter Linux-aarch64,$(shell uname -s)-$(shell uname -m)),cargo build,cargo zigbuild)
 agent:
-	cargo zigbuild --target $(AGENT_TARGET) -p sparrowed-agent --profile release-agent
+	$(AGENT_CARGO) --target $(AGENT_TARGET) -p sparrowed-agent --profile release-agent
 
 build/lock.env: components.lock.toml
 	@mkdir -p build

@@ -124,21 +124,27 @@ async fn route(
     match (method, path.as_str()) {
         (Method::GET, "/v1/status") => json(StatusCode::OK, &engine.status()),
         (Method::GET, "/_ping") => ok_msg("pong"),
-        (Method::POST, "/v1/start") => match engine.start().await {
-            Ok(()) => ok_msg(format!(
-                "engine running (cold start {} ms)",
-                engine.status().last_boot_ms.unwrap_or(0)
-            )),
-            Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
-        },
-        (Method::POST, "/v1/stop") => match engine.stop().await {
-            Ok(()) => ok_msg("engine stopped"),
-            Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
-        },
-        (Method::POST, "/v1/restart") => match engine.restart().await {
-            Ok(()) => ok_msg("engine restarted"),
-            Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
-        },
+        (Method::POST, "/v1/start") => {
+            match detached(&engine, |e| async move { e.start().await }).await {
+                Ok(()) => ok_msg(format!(
+                    "engine running (cold start {} ms)",
+                    engine.status().last_boot_ms.unwrap_or(0)
+                )),
+                Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
+            }
+        }
+        (Method::POST, "/v1/stop") => {
+            match detached(&engine, |e| async move { e.stop().await }).await {
+                Ok(()) => ok_msg("engine stopped"),
+                Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
+            }
+        }
+        (Method::POST, "/v1/restart") => {
+            match detached(&engine, |e| async move { e.restart().await }).await {
+                Ok(()) => ok_msg("engine restarted"),
+                Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
+            }
+        }
         (Method::GET, "/v1/config") => {
             let cfg = engine.config();
             let map: serde_json::Map<String, serde_json::Value> = cfg
@@ -198,7 +204,7 @@ async fn route(
                     "refusing to wipe the data disk without confirm_wipe_data=true",
                 );
             }
-            if let Err(e) = engine.stop().await {
+            if let Err(e) = detached(&engine, |e| async move { e.stop().await }).await {
                 return err(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}"));
             }
             let disk = engine.paths.data_disk();
@@ -216,6 +222,19 @@ async fn route(
             ok_msg("sparrowedd is shutting down")
         }
         _ => err(StatusCode::NOT_FOUND, format!("no such endpoint: {path}")),
+    }
+}
+
+/// Run a lifecycle operation in its own task: if the client disconnects, the
+/// request future is dropped, but a half-done start/stop must still finish.
+async fn detached<F, Fut>(engine: &Arc<Engine>, f: F) -> anyhow::Result<()>
+where
+    F: FnOnce(Arc<Engine>) -> Fut,
+    Fut: std::future::Future<Output = anyhow::Result<()>> + Send + 'static,
+{
+    match tokio::spawn(f(engine.clone())).await {
+        Ok(r) => r,
+        Err(e) => Err(anyhow::anyhow!("lifecycle task failed: {e}")),
     }
 }
 
@@ -243,7 +262,8 @@ fn patch_config(engine: &Engine, patch: ConfigPatch) -> Response<ApiBody> {
     }
     let needs_restart =
         (patch.key.starts_with("vm.") && patch.key != "vm.idle_stop" && patch.key != "vm.start")
-            || patch.key.starts_with("files.");
+            || patch.key.starts_with("files.")
+            || patch.key.starts_with("network.");
     if needs_restart && engine.state() == EngineState::Running {
         ok_msg(format!(
             "{} updated; restart the engine to apply (`sparrowed restart`)",

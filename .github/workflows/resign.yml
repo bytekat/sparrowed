@@ -29,6 +29,10 @@ jobs:
           for ch in stable beta; do
             mkdir -p "out/channels/$ch"
             curl -fsSL "$BASE/channels/$ch/manifest.json" -o cur.json || continue
+            curl -fsSL "$BASE/channels/$ch/manifest.json.minisig" -o cur.json.minisig
+            # Never sign what the bucket serves unless we signed it before.
+            minisign -V -p release/keys/current.pub -m cur.json -x cur.json.minisig
+            [ "$(jq -r .channel cur.json)" = "$ch" ] || { echo "channel mismatch in $ch manifest"; exit 1; }
             now=$(date -u +%Y-%m-%dT%H:%M:%SZ); exp=$(date -u -d '+14 days' +%Y-%m-%dT%H:%M:%SZ)
             jq --arg i "$now" --arg e "$exp" '.issued_at=$i | .expires_at=$e' cur.json > "out/channels/$ch/manifest.json"
             release/sign.sh key "out/channels/$ch/manifest.json"

@@ -8,7 +8,7 @@
 use serde::{Deserialize, Serialize};
 
 /// Upper bound for one control line; longer lines are a protocol error.
-pub const MAX_LINE: usize = 64 * 1024;
+pub const MAX_LINE: usize = 1024 * 1024;
 
 /// A request from the host to the agent.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

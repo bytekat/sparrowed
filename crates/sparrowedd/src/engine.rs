@@ -448,9 +448,10 @@ impl Engine {
                 }
                 return Err(match e {
                     // The framework could not start this kernel/initramfs.
-                    sparrowed_vm::VmError::Start(_)
-                    | sparrowed_vm::VmError::MissingFile(_)
-                    | sparrowed_vm::VmError::Timeout(_) => image_fault(e),
+                    // (A start timeout is host-side, e.g. memory pressure.)
+                    sparrowed_vm::VmError::Start(_) | sparrowed_vm::VmError::MissingFile(_) => {
+                        image_fault(e)
+                    }
                     other => other.into(),
                 });
             }
@@ -478,7 +479,16 @@ impl Engine {
         let (control, events, docker_version) = match ready {
             Ok(r) => r,
             Err(e) => {
-                let e = image_fault(format!("{e:#}"));
+                // Data-disk problems are not the image's fault: never roll
+                // back (and block) a guest update because of them.
+                let data_disk = vm
+                    .fatal_message()
+                    .is_some_and(|m| m.starts_with("[data-disk]"));
+                let e = if data_disk {
+                    anyhow!("{e:#}")
+                } else {
+                    image_fault(format!("{e:#}"))
+                };
                 let _ = vm.force_stop(Duration::from_secs(10));
                 if let Some(g) = gvproxy.lock().await.take() {
                     g.stop().await;
@@ -635,6 +645,50 @@ impl Engine {
             i.docker_version = None;
         });
         info!(age_s = vm.age().as_secs(), "VM stopped");
+    }
+
+    /// Install a staged app release while holding the lifecycle lock (so no
+    /// VM can start meanwhile), then hand over to the new binary.
+    async fn install_app_update(self: Arc<Self>) {
+        let guard = self.lifecycle.lock().await;
+        if guard.is_some() || self.state() != EngineState::Stopped {
+            return;
+        }
+        let me = self.clone();
+        let res = tokio::task::spawn_blocking(move || me.updater.install_staged_app()).await;
+        match res {
+            Ok(Ok(Some(v))) => {
+                for p in [
+                    self.paths.docker_socket(),
+                    self.paths.daemon_socket(),
+                    self.paths.daemon_pid(),
+                ] {
+                    let _ = std::fs::remove_file(p);
+                }
+                let under_launchd = std::env::var("XPC_SERVICE_NAME")
+                    .map(|n| n == sparrowed_core::LAUNCHD_LABEL)
+                    .unwrap_or(false);
+                if under_launchd {
+                    info!(version = %v, "exiting so launchd starts the updated sparrowedd");
+                } else {
+                    // Started by `sparrowed start`: launch the new daemon ourselves.
+                    use std::os::unix::process::CommandExt;
+                    let spawned =
+                        std::process::Command::new(self.paths.bin_dir().join("sparrowedd"))
+                            .stdin(std::process::Stdio::null())
+                            .stdout(std::process::Stdio::null())
+                            .stderr(std::process::Stdio::null())
+                            .process_group(0)
+                            .spawn();
+                    info!(version = %v, ok = spawned.is_ok(), "started the updated sparrowedd");
+                }
+                drop(guard);
+                std::process::exit(75);
+            }
+            Ok(Ok(None)) => {}
+            Ok(Err(e)) => warn!(error = %format!("{e:#}"), "installing the app update failed"),
+            Err(e) => warn!(error = %e, "app update task failed"),
+        }
     }
 
     /// Called when the VM stops on its own (guest poweroff, crash).
@@ -1001,23 +1055,8 @@ pub async fn idle_watch(engine: Arc<Engine>) {
         tokio::time::sleep(Duration::from_secs(5)).await;
         // A downloaded app update installs only while the engine is stopped,
         // so it never interrupts running containers.
-        if engine.state() == EngineState::Stopped && engine.updater.staged_app().is_some() {
-            match engine.updater.install_staged_app() {
-                Ok(Some(v)) => {
-                    info!(version = %v, "exiting so launchd starts the updated sparrowedd");
-                    for p in [
-                        engine.paths.docker_socket(),
-                        engine.paths.daemon_socket(),
-                        engine.paths.daemon_pid(),
-                    ] {
-                        let _ = std::fs::remove_file(p);
-                    }
-                    // Non-zero exit: the LaunchAgent's KeepAlive restarts us.
-                    std::process::exit(75);
-                }
-                Ok(None) => {}
-                Err(e) => warn!(error = %format!("{e:#}"), "installing the app update failed"),
-            }
+        if engine.updater.staged_app().is_some() && !engine.updater.applying() {
+            engine.clone().install_app_update().await;
         }
         let limit = engine.config().vm.idle_stop;
         if limit.is_zero() || engine.state() != EngineState::Running {

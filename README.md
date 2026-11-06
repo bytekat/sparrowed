@@ -59,3 +59,14 @@ Every third-party artifact version and sha256 lives in `components.lock.toml`.
 ## License
 
 Apache-2.0 (see `LICENSE`; to be confirmed, see `docs/DECISIONS.md`).
+
+## Data disk recovery
+
+If the engine will not start and `sparrowed status` reports
+"[data-disk] … errors e2fsck -p could not repair", your images and volumes are
+still on `~/.sparrowed/vm/data.img`. Until a built-in repair command exists:
+
+1. Copy the disk first: `cp -c ~/.sparrowed/vm/data.img ~/data.img.bak` (an APFS clone, instant).
+2. Repair it with e2fsprogs from Homebrew: `brew install e2fsprogs`, then
+   `$(brew --prefix e2fsprogs)/sbin/e2fsck -fy ~/.sparrowed/vm/data.img`.
+3. `sparrowed start`. Only if that fails, `sparrowed reset` (this deletes all Docker data).

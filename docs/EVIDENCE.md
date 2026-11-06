@@ -667,3 +667,44 @@ counted api_connections: 0
 00:41:37 Engine:      stopped          (idle stop idle_s=64)
 00:42:22 after 45s more: Engine:      stopped
 ```
+
+## Second review round and final verification
+
+Two more adversarial review workflows ran after M6:
+- one focused on the installer, release scripts, CI, the menu-bar app and app self-update;
+- one re-reviewing the M0–M5 areas, which now include the first-round fixes.
+
+The verifiers confirmed **37 findings** (all 19 from the first workflow and
+18 of 20 from the second). A few were duplicates. All are fixed except the
+data-disk repair command, which is documented instead (see the README).
+
+| Severity | Finding | Fix |
+| --- | --- | --- |
+| **Critical** | `install.sh` could not unpack the `.tar.zst` archive on a stock Mac (macOS `tar` needs an external `zstd`; it only worked here because of Homebrew) | The archive is now `.tar.xz`, which `/usr/bin/tar` reads natively. The e2e suites run the installer with `PATH=/usr/bin:/bin:/usr/sbin:/sbin` |
+| High | `make guest` always used `cargo zigbuild`, which the Linux CI runners lack | Plain `cargo build` on arm64 Linux |
+| High | The release publish job read artifacts from the wrong paths | Named downloads, `jq` for the version, fail if empty |
+| High | The weekly resign job would sign whatever the bucket served | Verifies the current signature with `release/keys/current.pub` and checks the channel first |
+| High | The stable channel was never published (`promote` ignored) | A real `promote` job: verify beta, re-sign as stable, mark the GitHub release latest |
+| High | A cancelled IPC request (client hangs up) could abort a half-done stop | Lifecycle operations run in their own task |
+| Medium | GitHub Releases mirror never populated; host tools, kernel and app deps missing from the scan gate; release version not tied to the tag; published guest artifacts could be overwritten | `gh release` mirror; `make host-tools` before the SBOM; kernel and app SBOMs plus `cargo audit` for the app lockfile; tag must equal the Cargo version; refuse to overwrite a guest version with different bytes |
+| Medium | App self-update: no rollback; no restart without launchd; re-downloads; partial extraction; race with an on-demand start | Keeps `bin/.prev`, restores after 3 failed starts and blocks that version; respawns itself when not under launchd; already-staged check; atomic unpack with layout check; install holds the lifecycle lock |
+| Medium | `min_app` was compared with the offered app instead of the running one | Compared with the installed app |
+| Medium | Blank-disk check failed open on read errors (risk of formatting real data) | Fails closed: a full 4 MiB read of zeros is required |
+| Medium | Data-disk failures counted as guest-image faults (blocked updates) | Tagged `[data-disk]`, never rolled back |
+| Medium | Port snapshot over 64 KiB was dropped silently | Line limit is now 1 MiB; encode failures are logged |
+| Medium | Splice accept loop spun on errors; per-connection tasks outlived the splice; agent had 1024 fds | Backoff, a JoinSet owned by the listener, `rc_ulimit -n 65536` |
+| Medium | LaunchAgent had no `ExitTimeOut` (launchd kills after 20 s mid-shutdown); re-running setup restarted the engine without asking; `start_daemon` used another home's LaunchAgent | `ExitTimeOut 75`; setup is idempotent and asks before stopping running containers; ownership check |
+| Medium | `network.expose_to_lan` change gave no restart hint | Restart hint |
+| Low | Requests handled one at a time in the agent (shutdown could queue behind fstrim); start timeout left a half-started VM; plugins ignored `DOCKER_CONFIG`; `SPARROWED_APP_DIR` not remembered | Concurrent request handling; VM stopped on start timeout (not counted as an image fault); `DOCKER_CONFIG` honoured; app dir saved in the LaunchAgent |
+
+### Final `make e2e` on the reference M1 (after all fixes)
+
+```
+core e2e: 12 passed, 0 failed          cold start 1072 / 1314 / 1183 ms; hello-world from stopped VM 1243 ms; 28 MB idle
+update e2e: 19 passed, 0 failed
+fresh-install e2e: 12 passed, 0 failed  install + first hello-world 13 s (installer run with a stock macOS PATH)
+app-update e2e: 10 passed, 0 failed
+e2e summary:  PASS core · PASS update · PASS fresh-install · PASS app-update
+```
+
+The full log is in `build/evidence/final-e2e.log`.

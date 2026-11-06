@@ -168,6 +168,16 @@ impl Updater {
         let blocked = self.slots.blocked();
         match res {
             Ok((m, mut offer)) => {
+                let app_blocked = std::fs::read_to_string(self.paths.root.join("app-blocked"))
+                    .unwrap_or_default();
+                if offer
+                    .app
+                    .as_ref()
+                    .is_some_and(|a| a.version == app_blocked.trim())
+                {
+                    info!(app = %app_blocked.trim(), "offered app version failed to start before; ignoring");
+                    offer.app = None;
+                }
                 if let Some(g) = &offer.guest {
                     if blocked.contains(&g.version) {
                         info!(guest = %g.version, "offered guest is blocked (failed to boot or rolled back); ignoring");
@@ -215,6 +225,11 @@ impl Updater {
         self.apply_inner(true).await
     }
 
+    /// Whether an update download is in progress (do not install meanwhile).
+    pub fn applying(&self) -> bool {
+        self.apply_lock.try_lock().is_err()
+    }
+
     /// Unpacked app release waiting for the engine to stop.
     pub fn staged_app(&self) -> Option<(String, PathBuf)> {
         let v = self.st(|s| s.staged_app.clone())?;
@@ -235,6 +250,23 @@ impl Updater {
             return Ok(None);
         };
         let bin = self.paths.bin_dir();
+        // Keep the running binaries so a new daemon that cannot start can be
+        // rolled back (see `check_app_update_health`).
+        let prev = bin.join(".prev");
+        let _ = std::fs::remove_dir_all(&prev);
+        std::fs::create_dir_all(&prev)?;
+        for entry in std::fs::read_dir(&bin)? {
+            let p = entry?.path();
+            if p.is_file() {
+                if let Some(n) = p.file_name() {
+                    std::fs::copy(&p, prev.join(n))?;
+                }
+            }
+        }
+        std::fs::write(
+            self.paths.root.join("app-update.json"),
+            serde_json::json!({ "version": version, "previous": sparrowed_core::VERSION, "attempts": 0 }).to_string(),
+        )?;
         for entry in std::fs::read_dir(dir.join("bin"))? {
             let src = entry?.path();
             let Some(name) = src.file_name().map(|n| n.to_string_lossy().into_owned()) else {
@@ -322,7 +354,9 @@ impl Updater {
                 "guest image {v} staged (used at the next engine start)"
             ));
         }
-        if let Some(a) = app {
+        if let Some(a) =
+            app.filter(|a| self.st(|s| s.staged_app.as_deref() != Some(a.version.as_str())))
+        {
             let staging = self.paths.staging_dir();
             let mirrors = manifest.mirrors.clone();
             let v = a.version.clone();
@@ -461,27 +495,103 @@ fn stage_guest(
 fn stage_app(staging: &Path, a: &AppRelease, mirrors: &[String]) -> Result<PathBuf> {
     std::fs::create_dir_all(staging)?;
     let tag = format!("app-{}", a.version);
+    if a.url.ends_with(".tar.xz") || a.url.ends_with(".tar.gz") {
+        // Formats /usr/bin/tar reads natively.
+        let file = staging.join(format!("app-{}.archive", a.version));
+        fetch_verified(
+            &mirror_urls(&a.url, mirrors, &tag),
+            &a.sha256,
+            a.size,
+            &file,
+        )?;
+        let r = unpack_app(staging, &a.version, &file);
+        let _ = std::fs::remove_file(&file);
+        return r;
+    }
     let zst = staging.join(format!("app-{}.tar.zst", a.version));
     fetch_verified(&mirror_urls(&a.url, mirrors, &tag), &a.sha256, a.size, &zst)?;
     let tar = staging.join(format!("app-{}.tar", a.version));
     unzstd(&zst, &tar)?;
     std::fs::remove_file(&zst)?;
-    let dir = staging.join(format!("app-{}", a.version));
-    if dir.exists() {
-        std::fs::remove_dir_all(&dir)?;
+    let r = unpack_app(staging, &a.version, &tar);
+    let _ = std::fs::remove_file(&tar);
+    r
+}
+
+/// Unpack into `app-<v>.partial`, check the layout, then rename to `app-<v>`
+/// so the idle installer never sees a half-extracted tree.
+fn unpack_app(staging: &Path, version: &str, archive: &Path) -> Result<PathBuf> {
+    let partial = staging.join(format!("app-{version}.partial"));
+    let dir = staging.join(format!("app-{version}"));
+    for d in [&partial, &dir] {
+        if d.exists() {
+            std::fs::remove_dir_all(d)?;
+        }
     }
-    std::fs::create_dir_all(&dir)?;
+    std::fs::create_dir_all(&partial)?;
+    // bsdtar refuses absolute paths and ".." entries by default.
     let st = std::process::Command::new("/usr/bin/tar")
         .arg("-xf")
-        .arg(&tar)
+        .arg(archive)
         .arg("-C")
-        .arg(&dir)
+        .arg(&partial)
         .status()?;
-    std::fs::remove_file(&tar)?;
     if !st.success() {
+        let _ = std::fs::remove_dir_all(&partial);
         bail!("could not unpack the app archive");
     }
+    let root = partial.join(format!("sparrowed-{version}"));
+    for need in [
+        "bin/sparrowedd",
+        "bin/sparrowed",
+        "entitlements/sparrowedd.entitlements",
+    ] {
+        if !root.join(need).is_file() {
+            let _ = std::fs::remove_dir_all(&partial);
+            bail!("app archive {version} is missing {need}");
+        }
+    }
+    std::fs::rename(&partial, &dir)?;
     Ok(dir)
+}
+
+/// Called at daemon start: if the last app update keeps failing to come up,
+/// restore the previous binaries. Returns a note for the log/status.
+pub fn check_app_update_health(paths: &Paths) -> Option<String> {
+    let marker = paths.root.join("app-update.json");
+    let text = std::fs::read_to_string(&marker).ok()?;
+    let mut v: serde_json::Value = serde_json::from_str(&text).ok()?;
+    let attempts = v.get("attempts").and_then(|a| a.as_u64()).unwrap_or(0) + 1;
+    let version = v
+        .get("version")
+        .and_then(|a| a.as_str())
+        .unwrap_or("?")
+        .to_string();
+    if attempts > 3 {
+        let prev = paths.bin_dir().join(".prev");
+        if let Ok(entries) = std::fs::read_dir(&prev) {
+            for e in entries.flatten() {
+                let _ = std::fs::copy(e.path(), paths.bin_dir().join(e.file_name()));
+            }
+        }
+        let _ = std::fs::remove_file(&marker);
+        // Never offer this version again.
+        let _ = std::fs::write(paths.root.join("app-blocked"), &version);
+        return Some(format!(
+            "sparrowed {version} failed to start {attempts} times; restored the previous version"
+        ));
+    }
+    v["attempts"] = serde_json::json!(attempts);
+    let _ = std::fs::write(&marker, v.to_string());
+    None
+}
+
+/// The daemon is up and serving: the app update is good.
+pub fn app_update_succeeded(paths: &Paths) {
+    if std::fs::remove_file(paths.root.join("app-update.json")).is_ok() {
+        let _ = std::fs::remove_dir_all(paths.bin_dir().join(".prev"));
+        info!("app update verified");
+    }
 }
 
 #[cfg(test)]

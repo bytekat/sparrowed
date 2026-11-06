@@ -1,5 +1,6 @@
 #!/bin/sh
-# Build the app archive sparrowed-<ver>-darwin-arm64.tar.zst:
+# Build the app archive sparrowed-<ver>-darwin-arm64.tar.xz (xz: the stock
+# macOS tar reads it without extra tools; it has no built-in zstd):
 #   sparrowed-<ver>/bin/{sparrowedd,sparrowed,gvproxy,docker,docker-compose,docker-buildx,docker-credential-osxkeychain}
 #   sparrowed-<ver>/Sparrowed.app
 #   sparrowed-<ver>/entitlements/sparrowedd.entitlements
@@ -24,7 +25,7 @@ cp "$here/entitlements/sparrowedd.entitlements" "$root/entitlements/"
 [ -n "$app" ] && cp -R "$app" "$root/Sparrowed.app"
 echo "$version" >"$root/VERSION"
 mkdir -p "$out"
-archive="$out/sparrowed-$version-darwin-arm64.tar.zst"
-(cd "$stage" && COPYFILE_DISABLE=1 tar -cf - "sparrowed-$version") | zstd -19 -T0 -q -f -o "$archive"
+archive="$out/sparrowed-$version-darwin-arm64.tar.xz"
+(cd "$stage" && COPYFILE_DISABLE=1 XZ_OPT=-9e /usr/bin/tar -cJf "$archive" "sparrowed-$version")
 rm -rf "$stage"
 echo "$archive"

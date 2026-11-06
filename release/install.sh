@@ -32,71 +32,84 @@ die() {
 	exit 1
 }
 
-[ "$(uname -s)" = Darwin ] || die "sparrowed runs on macOS only"
-[ "$(uname -m)" = arm64 ] || die "sparrowed needs an Apple-silicon Mac"
-major=$(sw_vers -productVersion | cut -d. -f1)
-[ "$major" -ge 14 ] || die "macOS 14 Sonoma or later is required (found $(sw_vers -productVersion))"
-[ "$(id -u)" -ne 0 ] || die "do not run the installer as root"
+main() {
+	[ "$(uname -s)" = Darwin ] || die "sparrowed runs on macOS only"
+	[ "$(uname -m)" = arm64 ] || die "sparrowed needs an Apple-silicon Mac"
+	major=$(sw_vers -productVersion | cut -d. -f1)
+	[ "$major" -ge 14 ] || die "macOS 14 Sonoma or later is required (found $(sw_vers -productVersion))"
+	[ "$(id -u)" -ne 0 ] || die "do not run the installer as root"
 
-proto="=https"
-case "$ARCHIVE_URL" in
-http://127.0.0.1:*) [ -n "${SPARROWED_INSTALL_ALLOW_LOCALHOST_HTTP:-}" ] && proto="=http" ;;
-esac
+	proto="=https"
+	case "$ARCHIVE_URL" in
+	http://127.0.0.1:*) [ -n "${SPARROWED_INSTALL_ALLOW_LOCALHOST_HTTP:-}" ] && proto="=http" ;;
+	esac
 
-tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
-say "Downloading sparrowed ${VERSION}…"
-curl -fsSL --proto "$proto" -o "$tmp/sparrowed.tar.zst" "$ARCHIVE_URL" || die "download failed: $ARCHIVE_URL"
-got=$(shasum -a 256 "$tmp/sparrowed.tar.zst" | cut -d' ' -f1)
-[ "$got" = "$ARCHIVE_SHA256" ] || die "checksum mismatch (expected $ARCHIVE_SHA256, got $got); not installing"
-say "✓ sha256 verified"
-if command -v minisign >/dev/null 2>&1 && [ -n "$MINISIGN_PUBKEY" ] && [ "${MINISIGN_PUBKEY#@}" = "$MINISIGN_PUBKEY" ]; then
-	curl -fsSL --proto "$proto" -o "$tmp/sparrowed.tar.zst.minisig" "$ARCHIVE_URL.minisig" ||
-		die "could not download the signature"
-	minisign -Vm "$tmp/sparrowed.tar.zst" -P "$MINISIGN_PUBKEY" -x "$tmp/sparrowed.tar.zst.minisig" >/dev/null ||
-		die "minisign signature verification FAILED; not installing"
-	say "✓ minisign signature verified"
-fi
+	tmp=$(mktemp -d)
+	trap 'rm -rf "$tmp"' EXIT
+	say "Downloading sparrowed ${VERSION}…"
+	curl -fsSL --proto "$proto" -o "$tmp/sparrowed.tar.xz" "$ARCHIVE_URL" || die "download failed: $ARCHIVE_URL"
+	got=$(shasum -a 256 "$tmp/sparrowed.tar.xz" | cut -d' ' -f1)
+	[ "$got" = "$ARCHIVE_SHA256" ] || die "checksum mismatch (expected $ARCHIVE_SHA256, got $got); not installing"
+	say "✓ sha256 verified"
+	if command -v minisign >/dev/null 2>&1 && [ -n "$MINISIGN_PUBKEY" ] && [ "${MINISIGN_PUBKEY#@}" = "$MINISIGN_PUBKEY" ]; then
+		curl -fsSL --proto "$proto" -o "$tmp/sparrowed.tar.xz.minisig" "$ARCHIVE_URL.minisig" ||
+			die "could not download the signature"
+		minisign -Vm "$tmp/sparrowed.tar.xz" -P "$MINISIGN_PUBKEY" -x "$tmp/sparrowed.tar.xz.minisig" >/dev/null ||
+			die "minisign signature verification FAILED; not installing"
+		say "✓ minisign signature verified"
+	fi
 
-tar -xf "$tmp/sparrowed.tar.zst" -C "$tmp" || die "could not unpack the archive"
-src="$tmp/sparrowed-$VERSION"
-[ -x "$src/bin/sparrowedd" ] || die "archive layout unexpected"
+	/usr/bin/tar -xf "$tmp/sparrowed.tar.xz" -C "$tmp" || die "could not unpack the archive"
+	src="$tmp/sparrowed-$VERSION"
+	[ -x "$src/bin/sparrowedd" ] || die "archive layout unexpected"
 
-# Stop a running daemon (upgrade).
-if [ -S "$HOME_DIR/run/sparrowedd.sock" ]; then
-	curl -s --unix-socket "$HOME_DIR/run/sparrowedd.sock" -X POST http://localhost/v1/shutdown >/dev/null 2>&1 || true
-	i=0
-	while [ -S "$HOME_DIR/run/sparrowedd.sock" ] && [ $i -lt 120 ]; do sleep 0.25; i=$((i + 1)); done
-fi
+	# Stop a running daemon (upgrade): wait for the process itself; stopping
+	# the VM can take up to ~60 s if containers are slow to stop.
+	if [ -S "$HOME_DIR/run/sparrowedd.sock" ]; then
+		pid=$(cat "$HOME_DIR/run/sparrowedd.pid" 2>/dev/null || true)
+		curl -s --unix-socket "$HOME_DIR/run/sparrowedd.sock" -X POST http://localhost/v1/shutdown >/dev/null 2>&1 || true
+		if [ -n "$pid" ]; then
+			i=0
+			while kill -0 "$pid" 2>/dev/null && [ $i -lt 300 ]; do sleep 0.25; i=$((i + 1)); done
+			! kill -0 "$pid" 2>/dev/null || die "the running sparrowedd (pid $pid) did not stop; stop it and run the installer again"
+		fi
+	fi
 
-mkdir -p "$HOME_DIR/bin" "$HOME_DIR/run" "$HOME_DIR/logs" "$HOME_DIR/images" "$HOME_DIR/vm"
-chmod 700 "$HOME_DIR" "$HOME_DIR/run"
-for f in "$src"/bin/*; do
-	n=$(basename "$f")
-	install -m 0755 "$f" "$HOME_DIR/bin/.$n.new"
-	mv -f "$HOME_DIR/bin/.$n.new" "$HOME_DIR/bin/$n"
-done
-codesign -s - --force --entitlements "$src/entitlements/sparrowedd.entitlements" "$HOME_DIR/bin/sparrowedd" 2>/dev/null ||
-	die "could not sign sparrowedd with the virtualization entitlement"
-say "✓ installed binaries into $HOME_DIR/bin"
+	mkdir -p "$HOME_DIR/bin" "$HOME_DIR/run" "$HOME_DIR/logs" "$HOME_DIR/images" "$HOME_DIR/vm"
+	chmod 700 "$HOME_DIR" "$HOME_DIR/run"
+	for f in "$src"/bin/*; do
+		n=$(basename "$f")
+		install -m 0755 "$f" "$HOME_DIR/bin/.$n.new"
+		mv -f "$HOME_DIR/bin/.$n.new" "$HOME_DIR/bin/$n"
+	done
+	codesign -s - --force --entitlements "$src/entitlements/sparrowedd.entitlements" "$HOME_DIR/bin/sparrowedd" 2>/dev/null ||
+		die "could not sign sparrowedd with the virtualization entitlement"
+	say "✓ installed binaries into $HOME_DIR/bin"
 
-if [ -d "$src/Sparrowed.app" ]; then
-	mkdir -p "$APP_DIR"
-	rm -rf "$APP_DIR/Sparrowed.app.old"
-	[ -d "$APP_DIR/Sparrowed.app" ] && mv "$APP_DIR/Sparrowed.app" "$APP_DIR/Sparrowed.app.old"
-	cp -R "$src/Sparrowed.app" "$APP_DIR/Sparrowed.app"
-	rm -rf "$APP_DIR/Sparrowed.app.old"
-	say "✓ installed $APP_DIR/Sparrowed.app"
-fi
+	if [ -d "$src/Sparrowed.app" ]; then
+		mkdir -p "$APP_DIR"
+		rm -rf "$APP_DIR/Sparrowed.app.old"
+		[ -d "$APP_DIR/Sparrowed.app" ] && mv "$APP_DIR/Sparrowed.app" "$APP_DIR/Sparrowed.app.old"
+		cp -R "$src/Sparrowed.app" "$APP_DIR/Sparrowed.app"
+		rm -rf "$APP_DIR/Sparrowed.app.old"
+		say "✓ installed $APP_DIR/Sparrowed.app"
+	fi
 
-export SPARROWED_HOME="$HOME_DIR"
-# shellcheck disable=SC2086
-"$HOME_DIR/bin/sparrowed" setup ${SPARROWED_SETUP_ARGS:-} </dev/tty || "$HOME_DIR/bin/sparrowed" setup ${SPARROWED_SETUP_ARGS:-} </dev/null
+	export SPARROWED_HOME="$HOME_DIR"
+	# A custom app location is remembered in the LaunchAgent so app updates
+	# and uninstall find it.
+	[ -n "${SPARROWED_APP_DIR:-}" ] && export SPARROWED_APP_DIR
+	# shellcheck disable=SC2086
+	"$HOME_DIR/bin/sparrowed" setup ${SPARROWED_SETUP_ARGS:-} </dev/tty || "$HOME_DIR/bin/sparrowed" setup ${SPARROWED_SETUP_ARGS:-} </dev/null
 
-if [ -z "${SPARROWED_SKIP_GUEST:-}" ]; then
-	say "Downloading the guest image…"
-	"$HOME_DIR/bin/sparrowed" update || die "guest image download failed; retry with: sparrowed update"
-fi
-say ""
-say "sparrowed $VERSION is installed. Try:  docker --context sparrowed run --rm hello-world"
-say "Add $HOME_DIR/bin to your PATH for the sparrowed command."
+	if [ -z "${SPARROWED_SKIP_GUEST:-}" ]; then
+		say "Downloading the guest image…"
+		"$HOME_DIR/bin/sparrowed" update || die "guest image download failed; retry with: sparrowed update"
+	fi
+	say ""
+	say "sparrowed $VERSION is installed. Try:  docker --context sparrowed run --rm hello-world"
+	say "Add $HOME_DIR/bin to your PATH for the sparrowed command."
+}
+
+# Called last: a truncated download defines functions but runs nothing.
+main "$@"

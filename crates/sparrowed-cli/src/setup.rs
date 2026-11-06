@@ -52,6 +52,14 @@ pub struct UninstallArgs {
     yes: bool,
 }
 
+/// The Docker CLI config dir: `$DOCKER_CONFIG` or `~/.docker`.
+fn docker_config_dir() -> Result<PathBuf> {
+    match std::env::var_os("DOCKER_CONFIG").filter(|v| !v.is_empty()) {
+        Some(d) => Ok(PathBuf::from(d)),
+        None => Ok(home_dir()?.join(".docker")),
+    }
+}
+
 /// Where Sparrowed.app lives: `$SPARROWED_APP_DIR` or `~/Applications`.
 fn app_dir() -> Result<PathBuf> {
     match std::env::var_os("SPARROWED_APP_DIR").filter(|v| !v.is_empty()) {
@@ -165,7 +173,8 @@ fn docker_cli(paths: &Paths) -> PathBuf {
 pub fn start_daemon(paths: &Paths) -> Result<()> {
     paths.ensure()?;
     let plist = launch_agent_plist()?;
-    if plist.exists() {
+    // Use launchd only if its agent belongs to this sparrowed home.
+    if plist.exists() && plist_home(&plist).as_deref() == Some(paths.root.as_path()) {
         let target = format!("gui/{}/{LAUNCHD_LABEL}", uid());
         let st = Command::new("/bin/launchctl")
             .args(["kickstart", &target])
@@ -175,12 +184,14 @@ pub fn start_daemon(paths: &Paths) -> Result<()> {
         if matches!(st, Ok(s) if s.success()) {
             return Ok(());
         }
-        // Not loaded yet: bootstrap it.
-        let _ = Command::new("/bin/launchctl")
-            .args(["bootstrap", &format!("gui/{}", uid())])
-            .arg(&plist)
-            .status();
-        return Ok(());
+        // Not loaded yet: bootstrap it; start directly if that fails.
+        if run_ok(
+            Command::new("/bin/launchctl")
+                .args(["bootstrap", &format!("gui/{}", uid())])
+                .arg(&plist),
+        ) {
+            return Ok(());
+        }
     }
     let bin = daemon_binary(paths);
     if !bin.exists() {
@@ -211,7 +222,7 @@ fn plist_body(paths: &Paths, daemon: &Path) -> String {
 	<key>EnvironmentVariables</key>
 	<dict>
 		<key>SPARROWED_HOME</key>
-		<string>{home}</string>
+		<string>{home}</string>{app_dir}
 	</dict>
 	<key>RunAtLoad</key>
 	<true/>
@@ -222,6 +233,8 @@ fn plist_body(paths: &Paths, daemon: &Path) -> String {
 	</dict>
 	<key>ProcessType</key>
 	<string>Background</string>
+	<key>ExitTimeOut</key>
+	<integer>75</integer>
 	<key>SoftResourceLimits</key>
 	<dict>
 		<key>NumberOfFiles</key>
@@ -235,6 +248,11 @@ fn plist_body(paths: &Paths, daemon: &Path) -> String {
         daemon = daemon.display(),
         home = paths.root.display(),
         logs = paths.logs_dir().display(),
+        app_dir = std::env::var("SPARROWED_APP_DIR")
+            .ok()
+            .filter(|d| !d.is_empty())
+            .map(|d| format!("\n\t\t<key>SPARROWED_APP_DIR</key>\n\t\t<string>{d}</string>"))
+            .unwrap_or_default(),
     )
 }
 
@@ -299,7 +317,7 @@ pub async fn setup(paths: &Paths, a: SetupArgs) -> Result<()> {
     }
 
     // 2. CLI plugins (compose, buildx): symlink, never overwrite.
-    let plugins = home_dir()?.join(".docker/cli-plugins");
+    let plugins = docker_config_dir()?.join("cli-plugins");
     std::fs::create_dir_all(&plugins)?;
     for name in ["docker-compose", "docker-buildx"] {
         let ours = paths.bin_dir().join(name);
@@ -309,6 +327,12 @@ pub async fn setup(paths: &Paths, a: SetupArgs) -> Result<()> {
         let link = plugins.join(name);
         match std::fs::read_link(&link) {
             Ok(t) if t == ours => println!("✓ {name} plugin already linked"),
+            // A link into a sparrowed home that no longer exists: replace it.
+            Ok(t) if !t.exists() && t.to_string_lossy().contains("sparrowed") => {
+                std::fs::remove_file(&link)?;
+                std::os::unix::fs::symlink(&ours, &link)?;
+                println!("✓ Re-linked {} -> {}", link.display(), ours.display());
+            }
             Ok(t) => println!(
                 "  {name}: keeping your existing plugin ({}); sparrowed's copy is at {}",
                 t.display(),
@@ -343,25 +367,50 @@ pub async fn setup(paths: &Paths, a: SetupArgs) -> Result<()> {
         if let Some(dir) = plist.parent() {
             std::fs::create_dir_all(dir)?;
         }
-        std::fs::write(&plist, plist_body(paths, &daemon))?;
+        let body = plist_body(paths, &daemon);
         let domain = format!("gui/{}", uid());
-        let _ = Command::new("/bin/launchctl")
-            .args(["bootout", &format!("{domain}/{LAUNCHD_LABEL}")])
-            .stderr(Stdio::null())
-            .status();
-        // Stop a manually started daemon so launchd owns the socket.
-        if let Ok(c) = Client::connect(paths).await {
-            let _ = c.post("/v1/shutdown", None, Duration::from_secs(30)).await;
-            tokio::time::sleep(Duration::from_millis(500)).await;
-        }
-        if run_ok(
-            Command::new("/bin/launchctl")
-                .args(["bootstrap", &domain])
-                .arg(&plist),
-        ) {
-            println!("✓ sparrowedd starts at login (LaunchAgent {LAUNCHD_LABEL}); the VM stays off until Docker is used");
+        let unchanged = std::fs::read_to_string(&plist).ok().as_deref() == Some(body.as_str());
+        let loaded = run_ok(
+            Command::new("/bin/launchctl").args(["print", &format!("{domain}/{LAUNCHD_LABEL}")]),
+        );
+        if unchanged && loaded {
+            // Re-running setup (e.g. to switch context) must not restart the engine.
+            println!("✓ sparrowedd already starts at login (LaunchAgent {LAUNCHD_LABEL})");
         } else {
-            println!("! could not load the LaunchAgent; start the daemon with `sparrowed start`");
+            if let Ok(c) = Client::connect(paths).await {
+                if let Ok(st) = c.get_json::<Status>("/v1/status").await {
+                    let running = st.stats.as_ref().map(|s| s.running_containers).unwrap_or(0);
+                    if running > 0
+                        && !a.yes
+                        && !confirm(&format!(
+                            "Installing the LaunchAgent restarts sparrowedd and stops {running} running container(s). Continue?"
+                        ))?
+                    {
+                        bail!("aborted; run `sparrowed setup` again when your containers can stop");
+                    }
+                }
+            }
+            std::fs::write(&plist, body)?;
+            let _ = Command::new("/bin/launchctl")
+                .args(["bootout", &format!("{domain}/{LAUNCHD_LABEL}")])
+                .stderr(Stdio::null())
+                .status();
+            // Stop a manually started daemon so launchd owns the socket.
+            if let Ok(c) = Client::connect(paths).await {
+                let _ = c.post("/v1/shutdown", None, Duration::from_secs(90)).await;
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            }
+            if run_ok(
+                Command::new("/bin/launchctl")
+                    .args(["bootstrap", &domain])
+                    .arg(&plist),
+            ) {
+                println!("✓ sparrowedd starts at login (LaunchAgent {LAUNCHD_LABEL}); the VM stays off until Docker is used");
+            } else {
+                println!(
+                    "! could not load the LaunchAgent; start the daemon with `sparrowed start`"
+                );
+            }
         }
     }
 
@@ -420,7 +469,7 @@ pub async fn setup(paths: &Paths, a: SetupArgs) -> Result<()> {
     }
 
     // 6. Credentials hint (we do not edit ~/.docker/config.json).
-    let cfg = std::fs::read_to_string(home_dir()?.join(".docker/config.json")).unwrap_or_default();
+    let cfg = std::fs::read_to_string(docker_config_dir()?.join("config.json")).unwrap_or_default();
     if !cfg.contains("credsStore") {
         println!(
             "  Tip: to keep registry passwords in the macOS Keychain, add \"credsStore\": \"osxkeychain\" to ~/.docker/config.json\n       and put {} on your PATH.",
@@ -500,9 +549,9 @@ pub async fn uninstall(paths: &Paths, a: UninstallArgs) -> Result<()> {
     }
 
     // Plugin symlinks we created (only if they point into ~/.sparrowed).
-    if let Ok(home) = home_dir() {
+    if let Ok(cfg_dir) = docker_config_dir() {
         for name in ["docker-compose", "docker-buildx"] {
-            let link = home.join(".docker/cli-plugins").join(name);
+            let link = cfg_dir.join("cli-plugins").join(name);
             if let Ok(t) = std::fs::read_link(&link) {
                 if t.starts_with(&paths.root) {
                     let _ = std::fs::remove_file(&link);

@@ -60,8 +60,10 @@ printf '[update]\nurl = "http://127.0.0.1:%s"\n' "$PORT" >"$SPARROWED_HOME/confi
 
 echo "== fresh install"
 t0=$(date +%s)
+# Stock macOS PATH: no Homebrew zstd/minisign, like a fresh Mac.
 curl -fsSL "http://127.0.0.1:$PORT/install.sh" |
-	SPARROWED_INSTALL_ALLOW_LOCALHOST_HTTP=1 SPARROWED_SETUP_ARGS="--no-use-context --no-launch-agent" sh
+	env PATH=/usr/bin:/bin:/usr/sbin:/sbin SPARROWED_INSTALL_ALLOW_LOCALHOST_HTTP=1 \
+		SPARROWED_SETUP_ARGS="--no-use-context --no-launch-agent" sh
 out=$("$SPARROWED_HOME/bin/docker" --context sparrowed run --rm hello-world 2>&1 || true)
 t1=$(date +%s)
 el=$((t1 - t0))

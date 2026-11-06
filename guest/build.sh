@@ -224,6 +224,13 @@ find "$IRD" -exec touch -h -t 197001010000 {} +
 if [ -n "${KEEP_ROOTFS:-}" ]; then
 	log "keeping rootfs tree for SBOM"
 	tar -C "$ROOT" -cf "$OUT/rootfs.tar" .
+	# The kernel comes from a scratch root (not in the image's apk db); keep
+	# its package record so the SBOM lists linux-virt with its version.
+	# Only the kernel's own record: its build-only deps (mkinitfs, apk) are not shipped.
+	mkdir -p "$WORK/kdb/lib/apk/db"
+	awk 'BEGIN { RS = ""; ORS = "\n\n" } /(^|\n)P:linux-virt\n/' "$KROOT/lib/apk/db/installed" \
+		>"$WORK/kdb/lib/apk/db/installed"
+	tar -C "$WORK/kdb" -cf "$OUT/kernel-apkdb.tar" lib/apk/db/installed
 fi
 
 log "dist + manifest"
