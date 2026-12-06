@@ -222,7 +222,9 @@ go_get = [
 # Alpine's version so scanners still match future advisories.
 [src.busybox]
 version = "1.37.0-r31"
-url = "https://gitlab.alpinelinux.org/alpine/aports/-/raw/c3ef5d10e6ef6528852c51f0564963e2f8c1be19/main/busybox/APKBUILD"
+# Alpine's official GitHub mirror of aports: gitlab.alpinelinux.org answers
+# CI runners with HTTP 418 (bot protection). Same commit, same bytes.
+url = "https://raw.githubusercontent.com/alpinelinux/aports/c3ef5d10e6ef6528852c51f0564963e2f8c1be19/main/busybox/APKBUILD"
 sha256 = "98f019f62291aff63cb798f046fb59dfd43340885de63ca2f127651fc21d0450"
 # The recipe's install/trigger scripts (run by apk at install time). They are
 # not in the APKBUILD's sha512sums, so they are pinned here.

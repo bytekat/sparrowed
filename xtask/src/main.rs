@@ -272,6 +272,7 @@ fn check_pins(root: &Path) -> Result<()> {
         "go.dev/dl/",
         "/archive/refs/tags/",
         "gitlab.alpinelinux.org/alpine/aports",
+        "raw.githubusercontent.com/alpinelinux/aports",
         "proxy.golang.org",
     ];
     let out = Command::new("git")

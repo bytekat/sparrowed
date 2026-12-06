@@ -263,7 +263,7 @@ sha256 = "…"
 go_get = ["golang.org/x/net@v0.62.0"]   # vulnerable modules raised to their first fixed version
 
 [src.busybox]     # Alpine's APKBUILD at a fixed aports commit, rebuilt with our patches
-url = "https://gitlab.alpinelinux.org/alpine/aports/-/raw/<commit>/main/busybox/APKBUILD"
+url = "https://raw.githubusercontent.com/alpinelinux/aports/<commit>/main/busybox/APKBUILD"   # official mirror; GitLab blocks CI runners
 sha256 = "…"
 
 # also: docker-credential-osxkeychain (pinned download)
