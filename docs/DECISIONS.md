@@ -27,7 +27,7 @@ discuss: 12, 14, 16, 18, 19, and the daemon's name (`sparrowedd` or
 | 16 | LaunchAgent **not installed** on this Mac | Blocked by the permission system ("unauthorized persistence") | Run `~/.sparrowed/bin/sparrowed setup` yourself |
 | 17 | The test containers and images I pulled into **Docker Desktop** by mistake (one unpinned compose run) were removed, except `postgres:17-alpine` and `redis:7-alpine`. I could not tell whether you already had them | Not deleting what might be yours | `docker --context desktop-linux rmi postgres:17-alpine redis:7-alpine` if unused; `docker --context desktop-linux builder prune` |
 | 18 | `release/keys/current.pub` does not exist yet; release, promote and resign fail closed without it | Same as #12 | See `release/keys/README.md` |
-| 19 | Background Docker monitors (`com.docker.build`, `com.docker.backend`) are treated as passive clients: they never boot the VM and never keep it awake | Docker Desktop watches every context and kept sparrowed's VM up for hours | `PASSIVE_CLIENTS` in `crates/sparrowedd/src/proxy.rs` |
+| 19 | Background Docker monitors (`com.docker.build`, `com.docker.backend`, `Docker Desktop`, matched by exact executable name) are treated as passive clients: they never boot the VM and never keep it awake. **Hardened 6 Dec:** the passive path reads the VM state once and has no code path that boots the VM (it used to re-check through `ensure_running`, so a monitor arriving during idle stop could boot it again); the 503 names manual mode correctly; the first refusal is logged at info; unit tests cover all of it | Docker Desktop watches every context and kept sparrowed's VM up for hours | `PASSIVE_CLIENTS` in `crates/sparrowed-daemon/src/proxy.rs` |
 
 ## Decided with you on 6 Nov 2026
 

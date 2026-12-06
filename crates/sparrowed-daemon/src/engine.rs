@@ -306,6 +306,20 @@ impl Engine {
         Ok(Some(raw[end + 4..].to_vec()))
     }
 
+    /// A Docker API stream into the guest, but only if the VM is already
+    /// running: the VM state is read once and the VM is never booted. Used for
+    /// passive clients (background monitors). If the VM stops between the
+    /// read and the connect, the connect fails; it still never boots.
+    pub async fn docker_stream_if_running(&self) -> Result<Option<UnixStream>> {
+        let Some(vm) = self.vm() else {
+            return Ok(None);
+        };
+        let fd =
+            tokio::task::spawn_blocking(move || vm.connect(DOCKER_PORT, Duration::from_secs(5)))
+                .await??;
+        Ok(Some(fd_to_stream(fd)?))
+    }
+
     /// Open a new Docker API stream into the guest.
     pub async fn docker_stream(self: &Arc<Self>) -> Result<UnixStream> {
         let vm = self.ensure_running().await?;

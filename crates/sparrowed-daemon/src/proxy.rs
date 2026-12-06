@@ -6,9 +6,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Result;
+use sparrowed_core::config::StartMode;
 use tokio::io::{AsyncWriteExt, Interest};
 use tokio::net::{UnixListener, UnixStream};
-use tracing::{debug, warn};
+use tracing::{debug, info, warn};
 
 use crate::engine::Engine;
 
@@ -53,26 +54,61 @@ const PASSIVE_CLIENTS: &[&str] = &["com.docker.build", "com.docker.backend", "Do
 fn passive_client(client: &UnixStream) -> Option<String> {
     use std::os::fd::AsRawFd;
     let (_, exe) = sparrowed_vm::peer::peer_process(client.as_raw_fd())?;
-    let name = exe.file_name()?.to_string_lossy().into_owned();
-    PASSIVE_CLIENTS.contains(&name.as_str()).then_some(name)
+    is_passive(&exe).then(|| exe.file_name().map(|n| n.to_string_lossy().into_owned()))?
+}
+
+/// Whether an executable path is one of the known background monitors.
+/// Matches the file name exactly; a user's own `docker` never matches.
+fn is_passive(exe: &std::path::Path) -> bool {
+    exe.file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| PASSIVE_CLIENTS.contains(&n))
 }
 
 /// Serve a background monitor only while the engine already runs, without
-/// counting it as activity.
+/// counting it as activity. This path never boots the VM: it reads the VM
+/// state once (`docker_stream_if_running`) and never calls `ensure_running`.
 async fn handle_passive(engine: Arc<Engine>, mut client: UnixStream, name: &str) -> Result<()> {
-    if engine.vm().is_none() {
-        let body = serde_json::json!({ "message": "sparrowed: engine is stopped (it starts on the next docker command)" }).to_string();
-        let resp = format!(
-            "HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-            body.len(),
-            body
-        );
-        let _ = client.write_all(resp.as_bytes()).await;
-        return Ok(());
+    let reason = match engine.docker_stream_if_running().await {
+        Ok(Some(guest)) => {
+            debug!(client = %name, "passive docker client (not counted for idle)");
+            return splice(client, guest, None).await;
+        }
+        Ok(None) => "stopped",
+        // The VM stopped between the state read and the connect.
+        Err(_) => "stopping",
+    };
+    note_turned_away(name, reason);
+    let resp = passive_unavailable(engine.config().vm.start);
+    let _ = client.write_all(resp.as_bytes()).await;
+    Ok(())
+}
+
+/// Log the first refusal per process lifetime at info (so it shows up in
+/// daemon.log), later ones at debug: Docker Desktop polls every few seconds.
+fn note_turned_away(name: &str, reason: &str) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static LOGGED: AtomicBool = AtomicBool::new(false);
+    if !LOGGED.swap(true, Ordering::Relaxed) {
+        info!(client = %name, engine = reason, "background Docker monitor turned away; it never starts the VM (further ones are logged at debug)");
+    } else {
+        debug!(client = %name, engine = reason, "background Docker monitor turned away");
     }
-    debug!(client = %name, "passive docker client (not counted for idle)");
-    let guest = engine.docker_stream().await?;
-    splice(client, guest, None).await
+}
+
+/// The 503 a passive client gets while the engine is not running.
+fn passive_unavailable(mode: StartMode) -> String {
+    let hint = match mode {
+        StartMode::OnDemand => "it starts on the next docker command",
+        StartMode::Manual => "vm.start = manual; start it with `sparrowed start`",
+    };
+    let body = serde_json::json!({ "message": format!("sparrowed: engine is stopped ({hint})") })
+        .to_string();
+    format!(
+        "HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        body.len(),
+        body
+    )
 }
 
 /// Records "bytes moved" on a connection for idle accounting.
@@ -189,7 +225,87 @@ async fn splice(client: UnixStream, guest: UnixStream, act: Option<Activity>) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sparrowed_core::config::ConfigFile;
+    use sparrowed_core::host::HostInfo;
+    use sparrowed_core::Paths;
+    use sparrowed_proto::ipc::EngineState;
+    use std::path::Path;
     use tokio::io::AsyncReadExt;
+
+    fn engine(config_toml: &str) -> (Arc<Engine>, tempfile::TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        let host = HostInfo {
+            memory_bytes: 8 << 30,
+            cpus: 8,
+        };
+        let cfg = ConfigFile::parse(config_toml, Path::new("config.toml"))
+            .unwrap()
+            .resolve(&host)
+            .unwrap();
+        (Engine::new(Paths::new(dir.path()), host, cfg), dir)
+    }
+
+    #[test]
+    fn passive_clients_match_by_exact_file_name() {
+        assert!(is_passive(Path::new(
+            "/Applications/Docker.app/Contents/MacOS/com.docker.build"
+        )));
+        assert!(is_passive(Path::new("/x/com.docker.backend")));
+        assert!(is_passive(Path::new(
+            "/Applications/Docker.app/Contents/MacOS/Docker Desktop"
+        )));
+        assert!(!is_passive(Path::new("/usr/local/bin/docker")));
+        assert!(!is_passive(Path::new("/x/com.docker.build-helper")));
+        assert!(!is_passive(Path::new("/x/my com.docker.build")));
+    }
+
+    #[tokio::test]
+    async fn passive_client_never_boots_a_stopped_engine() {
+        let (engine, _dir) = engine("");
+        let (client, peer) = UnixStream::pair().unwrap();
+        handle_passive(engine.clone(), peer, "com.docker.build")
+            .await
+            .unwrap();
+        let mut out = String::new();
+        let mut client = client;
+        client.read_to_string(&mut out).await.unwrap();
+        assert!(out.starts_with("HTTP/1.1 503 "), "{out}");
+        assert!(
+            out.contains("it starts on the next docker command"),
+            "{out}"
+        );
+        // Nothing tried to start the VM, and the check was not activity.
+        assert_eq!(engine.state(), EngineState::Stopped);
+        assert!(engine.vm().is_none());
+        assert_eq!(engine.api_connections(), 0);
+    }
+
+    #[tokio::test]
+    async fn passive_503_names_manual_mode() {
+        let (engine, _dir) = engine("[vm]\nstart = \"manual\"\n");
+        let (mut client, peer) = UnixStream::pair().unwrap();
+        handle_passive(engine, peer, "com.docker.build")
+            .await
+            .unwrap();
+        let mut out = String::new();
+        client.read_to_string(&mut out).await.unwrap();
+        assert!(out.contains("sparrowed start"), "{out}");
+        let body = out.split("\r\n\r\n").nth(1).unwrap();
+        let len: usize = out
+            .lines()
+            .find_map(|l| l.strip_prefix("Content-Length: "))
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert_eq!(body.len(), len);
+    }
+
+    #[tokio::test]
+    async fn stream_if_running_is_none_without_a_vm() {
+        let (engine, _dir) = engine("");
+        assert!(engine.docker_stream_if_running().await.unwrap().is_none());
+        assert_eq!(engine.state(), EngineState::Stopped);
+    }
 
     #[tokio::test]
     async fn half_close_still_streams_the_response() {
