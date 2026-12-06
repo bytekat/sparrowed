@@ -28,6 +28,27 @@ pub fn parse_loadavg(text: &str) -> f64 {
         .unwrap_or(0.0)
 }
 
+/// Busy and total CPU ticks from the aggregate `cpu` line of `/proc/stat`:
+/// `cpu user nice system idle iowait irq softirq steal guest guest_nice`.
+/// Idle time is idle + iowait; `guest`/`guest_nice` are already counted in
+/// user/nice, so they are left out. Missing trailing fields count as zero.
+pub fn parse_proc_stat_cpu(text: &str) -> Option<(u64, u64)> {
+    let line = text.lines().find(|l| l.starts_with("cpu "))?;
+    let f: Vec<u64> = line
+        .split_whitespace()
+        .skip(1)
+        .take(8)
+        .map(|v| v.parse().unwrap_or(0))
+        .collect();
+    if f.len() < 4 {
+        return None;
+    }
+    let at = |i: usize| f.get(i).copied().unwrap_or(0);
+    let idle = at(3) + at(4);
+    let busy = at(0) + at(1) + at(2) + at(5) + at(6) + at(7);
+    Some((busy, busy + idle))
+}
+
 /// `/proc/uptime` seconds as milliseconds.
 pub fn parse_uptime_ms(text: &str) -> u64 {
     text.split_whitespace()
@@ -80,5 +101,13 @@ mod tests {
         );
         assert_eq!(parse_fstrim("/mnt/data: 4096 bytes trimmed"), 4096);
         assert_eq!(parse_fstrim("garbage"), 0);
+    }
+    #[test]
+    fn proc_stat_cpu() {
+        let text = "cpu  100 5 50 800 20 3 2 0 7 0\ncpu0 50 2 25 400 10 1 1 0 0 0\nintr 1 2 3\n";
+        assert_eq!(parse_proc_stat_cpu(text), Some((160, 980)));
+        assert_eq!(parse_proc_stat_cpu("cpu  1 2 3 4\n"), Some((6, 10)));
+        assert_eq!(parse_proc_stat_cpu("intr 1\n"), None);
+        assert_eq!(parse_proc_stat_cpu("cpu  1 2\n"), None);
     }
 }

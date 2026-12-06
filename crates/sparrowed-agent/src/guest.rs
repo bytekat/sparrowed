@@ -344,6 +344,10 @@ async fn stats() -> Stats {
     let mut s = Stats::default();
     sysinfo::parse_meminfo(&read_trim("/proc/meminfo"), &mut s);
     s.load1 = sysinfo::parse_loadavg(&read_trim("/proc/loadavg"));
+    if let Some((busy, total)) = sysinfo::parse_proc_stat_cpu(&read_trim("/proc/stat")) {
+        s.cpu_busy_ticks = busy;
+        s.cpu_total_ticks = total;
+    }
     s.uptime_ms = uptime_ms();
     let vfs = tokio::task::spawn_blocking(|| nix::sys::statvfs::statvfs(DATA_MOUNT)).await;
     if let Ok(Ok(v)) = vfs {

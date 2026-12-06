@@ -95,6 +95,36 @@ pub struct Stats {
     pub data_disk_used_bytes: u64,
     pub uptime_ms: u64,
     pub running_containers: u32,
+    /// Cumulative busy and total CPU time over all guest CPUs, in clock
+    /// ticks, from the first line of `/proc/stat`. The daemon turns two
+    /// samples into `cpu_percent`. Zero from guests older than this field.
+    #[serde(default)]
+    pub cpu_busy_ticks: u64,
+    #[serde(default)]
+    pub cpu_total_ticks: u64,
+    /// Share of all guest CPUs in use since the previous sample, 0 to 100.
+    /// Filled in by the daemon; `None` until it has two samples.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpu_percent: Option<f64>,
+}
+
+impl Stats {
+    /// CPU use between two samples of the same guest boot, 0 to 100.
+    /// `None` when the counters are missing (older guest), did not advance,
+    /// or went backwards (the guest rebooted).
+    pub fn cpu_percent_since(&self, prev: &Stats) -> Option<f64> {
+        let total = self.cpu_total_ticks.checked_sub(prev.cpu_total_ticks)?;
+        let busy = self.cpu_busy_ticks.checked_sub(prev.cpu_busy_ticks)?;
+        if total == 0 || prev.cpu_total_ticks == 0 {
+            return None;
+        }
+        Some((busy as f64 * 100.0 / total as f64).clamp(0.0, 100.0))
+    }
+
+    /// Guest memory in use (total minus available), in KiB.
+    pub fn mem_used_kib(&self) -> u64 {
+        self.mem_total_kib.saturating_sub(self.mem_available_kib)
+    }
 }
 
 /// Unsolicited notification from the agent.
@@ -275,5 +305,40 @@ mod tests {
             Err(CodecError::Json(_))
         ));
         assert!(decode::<Request>(b"not json").is_err());
+    }
+    #[test]
+    fn cpu_percent_from_two_samples() {
+        let at = |busy, total| Stats {
+            cpu_busy_ticks: busy,
+            cpu_total_ticks: total,
+            ..Stats::default()
+        };
+        assert_eq!(at(150, 1400).cpu_percent_since(&at(100, 1000)), Some(12.5));
+        assert_eq!(
+            at(100, 1000).cpu_percent_since(&at(100, 1000)),
+            None,
+            "no time passed"
+        );
+        assert_eq!(
+            at(10, 50).cpu_percent_since(&at(100, 1000)),
+            None,
+            "guest rebooted"
+        );
+        assert_eq!(at(0, 0).cpu_percent_since(&at(0, 0)), None, "older guest");
+        assert_eq!(
+            at(50, 400).cpu_percent_since(&at(0, 0)),
+            None,
+            "first sample"
+        );
+    }
+
+    #[test]
+    fn stats_from_an_older_guest_still_decode() {
+        let old = r#"{"mem_total_kib":4,"mem_available_kib":1,"swap_total_kib":0,"swap_free_kib":0,"load1":0.5,"data_disk_total_bytes":0,"data_disk_used_bytes":0,"uptime_ms":1,"running_containers":0}"#;
+        let s: Stats = serde_json::from_str(old).unwrap();
+        assert_eq!(
+            (s.cpu_total_ticks, s.cpu_percent, s.mem_used_kib()),
+            (0, None, 3)
+        );
     }
 }

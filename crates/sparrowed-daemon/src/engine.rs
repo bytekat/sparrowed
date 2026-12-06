@@ -1088,6 +1088,9 @@ async fn clock_and_stats(engine: Arc<Engine>, control: Arc<StdMutex<ControlClien
     let mut last_sync = Instant::now();
     let mut last_trim = Instant::now();
     let mut ticks: u64 = 0;
+    // Previous stats sample of this boot (this task runs once per boot), for
+    // CPU use between samples.
+    let mut prev_stats: Option<Stats> = None;
     loop {
         tokio::time::sleep(CLOCK_TICK).await;
         ticks += 1;
@@ -1124,10 +1127,12 @@ async fn clock_and_stats(engine: Arc<Engine>, control: Arc<StdMutex<ControlClien
             last_trim = Instant::now();
         }
         if ticks % 2 == 0 {
-            if let Ok(Reply::Stats(s)) = c.call(Call::Stats, Duration::from_secs(5)).await {
+            if let Ok(Reply::Stats(mut s)) = c.call(Call::Stats, Duration::from_secs(5)).await {
                 if s.running_containers > 0 {
                     engine.touch();
                 }
+                s.cpu_percent = prev_stats.as_ref().and_then(|p| s.cpu_percent_since(p));
+                prev_stats = Some(s.clone());
                 engine.with_info(|i| i.stats = Some(s));
             }
         }
