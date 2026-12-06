@@ -23,6 +23,24 @@ jobs:
       - run: make test
       - run: make build PROFILE=release
       - run: make agent
+  # The menu-bar app is its own Cargo workspace (Tauri); lint, test and
+  # build it the way release.yml does.
+  app:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: app/src-tauri
+      - working-directory: app/src-tauri
+        run: |
+          cargo fmt --check
+          cargo clippy --all-targets -- -D warnings
+          cargo test
+          cargo build --release --features custom-protocol
   linux:
     runs-on: ubuntu-24.04-arm
     steps:

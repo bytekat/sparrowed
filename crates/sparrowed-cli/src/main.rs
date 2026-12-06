@@ -326,19 +326,7 @@ fn print_status(s: &Status) {
         s.guest_version.as_deref().unwrap_or("-"),
         s.docker_version.as_deref().unwrap_or("-")
     );
-    let mut res = format!(
-        "{} CPUs · {} memory",
-        s.cpus,
-        format_size(s.memory_mib << 20)
-    );
-    if let Some(st) = &s.stats {
-        res.push_str(&format!(
-            " ({} available) · {} running containers · data disk {} used",
-            format_size(st.mem_available_kib << 10),
-            st.running_containers,
-            format_size(st.data_disk_used_bytes)
-        ));
-    }
+    let res = resources_line(s);
     println!("Resources:   {res}");
     println!(
         "Socket:      unix://{}  (docker context: sparrowed)",
@@ -386,5 +374,69 @@ fn print_status(s: &Status) {
     }
     if let Some(e) = &s.last_error {
         println!("Last error:  {e}");
+    }
+}
+
+/// `4 CPUs (12% in use) · 4.0 GiB memory (3.1 GiB available) · …`
+fn resources_line(s: &Status) -> String {
+    let cpu = s
+        .stats
+        .as_ref()
+        .and_then(|st| st.cpu_percent)
+        .map(|p| format!(" ({p:.0}% in use)"))
+        .unwrap_or_default();
+    let mut res = format!(
+        "{} CPUs{cpu} · {} memory",
+        s.cpus,
+        format_size(s.memory_mib << 20)
+    );
+    if let Some(st) = &s.stats {
+        res.push_str(&format!(
+            " ({} available) · {} running containers · data disk {} used",
+            format_size(st.mem_available_kib << 10),
+            st.running_containers,
+            format_size(st.data_disk_used_bytes)
+        ));
+    }
+    res
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sparrowed_proto::control::Stats;
+    use sparrowed_proto::ipc::EngineState;
+
+    fn status(stats: Option<Stats>) -> Status {
+        Status {
+            state: EngineState::Running,
+            daemon_version: "0".into(),
+            guest_version: None,
+            docker_version: None,
+            cpus: 4,
+            memory_mib: 4096,
+            last_boot_ms: None,
+            uptime_secs: None,
+            docker_socket: String::new(),
+            last_error: None,
+            ports: vec![],
+            update: None,
+            stats,
+            api_connections: 0,
+            foreign_images: vec![],
+        }
+    }
+
+    #[test]
+    fn resources_line_shows_cpu_use_when_known() {
+        assert!(!resources_line(&status(None)).contains("in use"));
+        let st = Stats {
+            cpu_percent: Some(12.4),
+            mem_available_kib: 3 << 20,
+            ..Stats::default()
+        };
+        let line = resources_line(&status(Some(st)));
+        assert!(line.starts_with("4 CPUs (12% in use) · "), "{line}");
+        assert!(line.contains("available"), "{line}");
     }
 }
