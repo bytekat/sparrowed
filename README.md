@@ -68,6 +68,10 @@ sparrowed uninstall                 # asks before deleting the data disk
 - Corporate VPNs with split DNS are untested: names that resolve only through
   the VPN may not resolve inside containers.
 - File-change events do not reach containers (see above).
+- No `git` inside the VM, to keep it small, so `docker build https://…/repo.git`
+  (or a compose `build:` pointing at a git URL) stops with a message. Clone on
+  your Mac and build the folder instead:
+  `git clone https://github.com/someone/project.git && docker build project`.
 - Not notarized (see Installing).
 
 ## Building

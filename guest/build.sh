@@ -181,7 +181,7 @@ file "$ROOT/usr/bin/sparrowed-agent" | grep -q 'statically linked' || die "agent
 
 log "overlay files and services"
 cp -a "$SRC/guest/rootfs/." "$ROOT/"
-chmod 0755 "$ROOT"/etc/init.d/sparrowed-* "$ROOT"/usr/local/libexec/sparrowed/* 2>/dev/null || true
+chmod 0755 "$ROOT"/usr/bin/git "$ROOT"/etc/init.d/sparrowed-* "$ROOT"/usr/local/libexec/sparrowed/* 2>/dev/null || true
 enable() { # runlevel service...
 	lvl=$1
 	shift

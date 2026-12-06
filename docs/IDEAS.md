@@ -3,7 +3,9 @@
 - Build `erofs-utils` with zstd/lzma: the kernel already supports EROFS zstd
   and lzma, which would shrink `root.erofs` well below the lz4hc size.
 - Ship `git` in the guest for BuildKit git contexts (`docker build https://…git`);
-  left out of v1 to keep the image small.
+  left out of v1 to keep the image small (decision #14: +13.5 MB, about +5 MB
+  download). If users ask, add `git` to guest/packages.txt, run the lock-guest
+  workflow and delete the stand-in guest/rootfs/usr/bin/git.
 - Custom kernel with the needed drivers built in (no initramfs module loading)
   for faster boot; v2 candidate per the kernel table.
 - Native nftables firewall backend for dockerd (`"firewall-backend": "nftables"`)
