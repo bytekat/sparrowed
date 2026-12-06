@@ -847,3 +847,25 @@ lock-guest 47598946983 success (pins current)
   challenging the runner). Bot protection turned off for the zone.
 - resign 47612274859: success: self-test passed, `stable: not published yet,
   skipped`, `beta: not published yet, skipped`.
+
+## 6 Dec 2026: `sparrowed repair-disk`
+
+tests/e2e/repair-disk.sh (throwaway SPARROWED_HOME, guest from CI run 47615435642):
+
+```
+PASS: repair on a healthy disk reports no errors      (e2fsck -fy found no errors (exit 0))
+PASS: one backup clone kept
+PASS: volume data survives the repair
+PASS: engine running after repair
+PASS: a failed start points at sparrowed repair-disk  (root inode wiped: mount "Bad message")
+PASS: repair-disk fixes the damaged disk              (e2fsck -fy found and fixed errors (exit 1))
+PASS: engine running after the repair
+PASS: the backup holds the disk exactly as it was before the repair
+PASS: backup is mode 0600
+repair-disk: 9 passed, 0 failed
+```
+
+The first run found a gap: a disk marked clean skips the boot-time `e2fsck -p`,
+so a checksum error first shows up as a mount failure, whose message did not
+mention repair-disk. Fixed in the initramfs (commit "fix(guest): a data disk
+that fails to mount points at repair-disk").
