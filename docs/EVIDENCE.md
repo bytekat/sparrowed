@@ -834,3 +834,16 @@ scan   47602383515  success
 CodeQL 47602382663  success
 lock-guest 47598946983 success (pins current)
 ```
+
+## 6 Dec 2026: release keys in place
+
+- Keys made with `release/keys/make-keys.sh` on a RAM disk: main `sparrowed-2026a`
+  (minisign key id B39C388C9275ED64), standby `sparrowed-2026b` (202866C106E6E664).
+  Secret halves only in the maintainer's password manager, a USB stick, and (main,
+  password-free) the `release` and `resign` environments.
+- resign 47611845925: key self-test passed (`signed selftest -> selftest.minisig
+  (verified against release/keys/current.pub)`); then HTTP 403 from
+  downloads.sparrowed.com: `cf-mitigated: challenge` (Cloudflare Bot Fight Mode
+  challenging the runner). Bot protection turned off for the zone.
+- resign 47612274859: success: self-test passed, `stable: not published yet,
+  skipped`, `beta: not published yet, skipped`.
