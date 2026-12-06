@@ -36,7 +36,12 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: sudo apt-get update && sudo apt-get install -y musl-tools zstd
       - uses: anchore/sbom-action/download-syft@v0
-      - uses: anchore/scan-action/download-grype@v6
+      - id: grype
+        uses: anchore/scan-action/download-grype@v6
+      # The action only downloads grype; put it on PATH for release/scan.sh.
+      - env:
+          GRYPE_CMD: ${{ steps.grype.outputs.cmd }}
+        run: dirname "$GRYPE_CMD" >> "$GITHUB_PATH"
       - run: cargo install cargo-audit --locked
       - run: cargo audit && cargo audit --file app/src-tauri/Cargo.lock
       - run: make build/lock.env && make guest KEEP_ROOTFS=1 CONTAINER=docker CONTAINER_CONTEXT=

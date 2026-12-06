@@ -105,7 +105,12 @@ jobs:
           name: host-tools
           path: build/host-tools
       - uses: anchore/sbom-action/download-syft@v0
-      - uses: anchore/scan-action/download-grype@v6
+      - id: grype
+        uses: anchore/scan-action/download-grype@v6
+      # The action only downloads grype; put it on PATH for release/scan.sh.
+      - env:
+          GRYPE_CMD: ${{ steps.grype.outputs.cmd }}
+        run: dirname "$GRYPE_CMD" >> "$GITHUB_PATH"
       - run: make sbom && make scan
   publish:
     if: github.event_name == 'push'
