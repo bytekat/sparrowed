@@ -1,11 +1,12 @@
-# Recorded "not affected" decisions for scanner findings (grype, cargo-audit).
+# Recorded "not affected" and "fixed by our patch" decisions for grype findings
+# (cargo-audit does not read this file; Rust advisories are handled in deny.toml).
 # Each entry expires; an expired entry fails the scan until it is re-reviewed.
 #
 # [[finding]]
 # component = "linux-virt"
 # id = "CVE-2026-0000"
 # reason = "driver not built / not reachable: VM exposes only virtio devices"
-# reviewer = "bytekat"
+# reviewer = "mubasheerck"
 # expires = "2027-02-01"
 
 # --- Fixed by sparrowed's own patches (third_party/patches/). Scanners match
@@ -22,7 +23,7 @@ id = "CVE-2025-60876"
 version = "1.37.0-r31"
 type = "apk"
 reason = "fixed: busybox (and the initramfs busybox-static) is rebuilt from Alpine's 1.37.0-r31 recipe with third_party/patches/busybox/0001-wget-refuse-control-characters-in-URLs.patch (wget refuses URLs with control characters or spaces, and decoded user:password with control characters); no busybox or Alpine fix exists yet"
-reviewer = "pending maintainer review (prepared 2026-11-06)"
+reviewer = "mubasheerck (approved 2026-12-06; prepared 2026-11-06)"
 expires = "2027-02-06"
 
 [[finding]]
@@ -31,7 +32,7 @@ id = "CVE-2025-60876"
 version = "1.37.0-r31"
 type = "apk"
 reason = "only /bin/sh symlinks to busybox; the wget code it refers to is in the patched busybox package (see the busybox entry)"
-reviewer = "pending maintainer review (prepared 2026-11-06)"
+reviewer = "mubasheerck (approved 2026-12-06; prepared 2026-11-06)"
 expires = "2027-02-06"
 
 [[finding]]
@@ -40,7 +41,7 @@ id = "CVE-2025-60876"
 version = "1.37.0-r31"
 type = "apk"
 reason = "the TLS helper for busybox wget; the flaw is in wget's request line, fixed in the patched busybox package (see the busybox entry)"
-reviewer = "pending maintainer review (prepared 2026-11-06)"
+reviewer = "mubasheerck (approved 2026-12-06; prepared 2026-11-06)"
 expires = "2027-02-06"
 
 [[finding]]
@@ -49,7 +50,7 @@ id = "CVE-2025-60876"
 version = "1.37.0-r31"
 type = "apk"
 reason = "the initramfs busybox, built from the same patched recipe (see the busybox entry)"
-reviewer = "pending maintainer review (prepared 2026-11-06)"
+reviewer = "mubasheerck (approved 2026-12-06; prepared 2026-11-06)"
 expires = "2027-02-06"
 
 [[finding]]
@@ -58,5 +59,5 @@ id = "GHSA-685w-q87j-wqw3"
 version = "v2.8.3+incompatible"
 type = "go-module"
 reason = "fixed: dockerd and the docker CLI are built with third_party/patches/{moby,cli}/vendor-0001-distribution-verify-content-fetched-by-digest.patch, a backport of distribution/distribution v3.1.2's fix (manifests and blobs fetched by digest are verified). The old module path has no fixed release"
-reviewer = "pending maintainer review (prepared 2026-11-06)"
+reviewer = "mubasheerck (approved 2026-12-06; prepared 2026-11-06)"
 expires = "2027-02-06"
