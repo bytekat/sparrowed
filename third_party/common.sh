@@ -83,6 +83,9 @@ tp_ver_ge() {
 tp_go_deps() {
 	(
 		cd "$WORK/$1"
+		# Check every entry against upstream's own versions first: one go get
+		# can raise a later entry's module (otel/sdk pulls otel/trace), which
+		# must not read as a stale entry.
 		for m in $2; do
 			mod=${m%@*}
 			want=${m#*@}
@@ -90,7 +93,11 @@ tp_go_deps() {
 			if tp_ver_ge "$have" "$want"; then
 				tp_die "$1: upstream already requires $mod $have (>= $want); drop it from go_get"
 			fi
-			tp_log "$1: $mod $have -> $want"
+		done
+		for m in $2; do
+			mod=${m%@*}
+			want=${m#*@}
+			tp_log "$1: $mod $(tp_mod_version "$mod") -> $want"
 			GOFLAGS=-mod=mod go get "$mod@$want" >/dev/null 2>&1 || GOFLAGS=-mod=mod go get "$mod@$want" ||
 				tp_die "$1: go get $mod@$want failed"
 		done
