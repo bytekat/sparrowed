@@ -300,8 +300,62 @@ fn check_pins(root: &Path) -> Result<()> {
             bad.join("\n  ")
         );
     }
+    let stale = stale_urls(&load_lock(root)?);
+    if !stale.is_empty() {
+        bail!(
+            "{LOCKFILE}: url does not match version (a Renovate bump changes only `version`; \
+             refresh url, sha256 and commit as in third_party/README.md, Updating):\n  {}",
+            stale.join("\n  ")
+        );
+    }
     eprintln!("check-pins: ok");
     Ok(())
+}
+
+/// Entries whose download URL does not contain their `version`. Renovate
+/// bumps only `version`, so this turns its PR into a loud to-do instead of a
+/// build that silently fetches the old archive. Entries whose URL carries no
+/// version by design (`src.busybox`, pinned to an aports commit) are skipped.
+fn stale_urls(lock: &toml::Table) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut check = |name: String, t: &toml::Table| {
+        let Some(v) = t.get("version").and_then(|v| v.as_str()) else {
+            return;
+        };
+        let mut urls: Vec<&str> = t.get("url").and_then(|u| u.as_str()).into_iter().collect();
+        for (_, sub) in t {
+            if let Some(u) = sub
+                .as_table()
+                .and_then(|s| s.get("url"))
+                .and_then(|u| u.as_str())
+            {
+                urls.push(u);
+            }
+        }
+        for u in urls {
+            if !u.contains(v) {
+                out.push(format!("[{name}] version {v}, url {u}"));
+            }
+        }
+    };
+    for (k, v) in lock {
+        let Some(t) = v.as_table() else { continue };
+        match k.as_str() {
+            "src" => {
+                for (n, sub) in t {
+                    if n == "busybox" {
+                        continue;
+                    }
+                    if let Some(st) = sub.as_table() {
+                        check(format!("src.{n}"), st);
+                    }
+                }
+            }
+            "go_toolchain" | "docker_credential_osxkeychain" => check(k.clone(), t),
+            _ => {}
+        }
+    }
+    out
 }
 
 fn today() -> Result<String> {
@@ -377,6 +431,32 @@ fn grype_config(root: &Path, today: &str) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stale_url_is_reported() {
+        let lock: toml::Table = r#"
+[go_toolchain]
+version = "1.27.1"
+darwin_arm64 = { url = "https://x/go1.26.10.darwin-arm64.tar.gz", sha256 = "0" }
+[src.runc]
+version = "1.5.2"
+url = "https://x/archive/refs/tags/v1.5.2.tar.gz"
+[src.busybox]
+version = "1.37.0-r31"
+url = "https://x/aports/raw/abc/main/busybox/APKBUILD"
+"#
+        .parse()
+        .unwrap();
+        let s = stale_urls(&lock);
+        assert_eq!(s.len(), 1, "{s:?}");
+        assert!(s[0].starts_with("[go_toolchain] version 1.27.1"));
+    }
+
+    #[test]
+    fn the_real_lockfile_is_consistent() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        assert!(stale_urls(&load_lock(root).unwrap()).is_empty());
+    }
 
     #[test]
     fn flatten_and_lookup() {

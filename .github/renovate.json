@@ -1,0 +1,53 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["config:recommended", ":dependencyDashboard", "helpers:pinGitHubActionDigests"],
+  "timezone": "Asia/Kolkata",
+  "schedule": ["before 9am on monday"],
+  "prConcurrentLimit": 5,
+  "labels": ["dependencies"],
+  "vulnerabilityAlerts": {
+    "labels": ["security"],
+    "schedule": ["at any time"]
+  },
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "Third-party components pinned in components.lock.toml (version only; url, sha256 and commit are refreshed by hand, and cargo xtask check-pins fails until they are)",
+      "managerFilePatterns": ["/^components\\.lock\\.toml$/"],
+      "matchStrings": [
+        "# renovate: datasource=(?<datasource>[a-z-]+) depName=(?<depName>\\S+)(?: extractVersion=(?<extractVersion>\\S+))?(?: versioning=(?<versioning>\\S+))?\\nversion = \"(?<currentValue>[0-9][0-9.]*[0-9])"
+      ],
+      "versioningTemplate": "{{#if versioning}}{{{versioning}}}{{else}}semver-coerced{{/if}}",
+      "extractVersionTemplate": "{{#if extractVersion}}{{{extractVersion}}}{{else}}^(?<version>.+)${{/if}}"
+    }
+  ],
+  "packageRules": [
+    {
+      "description": "Lockfile bumps need a rebuild, a scan and the e2e suite before merging",
+      "matchManagers": ["custom.regex"],
+      "addLabels": ["lockfile"],
+      "prBodyNotes": [
+        "This PR bumps only `version`. Before merging: refresh `url`, `sha256` and `commit` in `components.lock.toml`, drop `go_get` entries upstream now covers, re-check the patches, then run `make guest KEEP_ROOTFS=1 && make host-tools && make sbom scan && make e2e` (third_party/README.md, Updating)."
+      ]
+    },
+    {
+      "description": "Kernel updates: rebuild the guest and triage by reachability",
+      "matchDepNames": ["alpine_3_24/linux-virt"],
+      "addLabels": ["kernel", "security"],
+      "prBodyNotes": [
+        "Kernel bump: run `make lock-guest` to pick up the exact Alpine package revision, rebuild the guest, run `make e2e` and the scan."
+      ]
+    },
+    {
+      "description": "Rust crates: group patch and minor updates into one weekly PR",
+      "matchManagers": ["cargo"],
+      "matchUpdateTypes": ["patch", "minor"],
+      "groupName": "Rust crates (minor and patch)"
+    },
+    {
+      "description": "GitHub Actions: group updates",
+      "matchManagers": ["github-actions"],
+      "groupName": "GitHub Actions"
+    }
+  ]
+}

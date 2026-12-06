@@ -85,6 +85,8 @@ component; set `THIRD_PARTY_KEEP_CACHE=1` to keep them, at a cost of a few GB.
 
 ## Updating
 
+- **Renovate PRs** bump only `version`; `cargo xtask check-pins` fails until
+  the rest of the entry matches. Finish them as below.
 - **A component:** bump `version`, `commit`, `url` and `sha256` under
   `[src.<name>]`, then run `make third-party`. Stale `go_get` entries fail the
   build; remove them. Re-check each patch, and drop it once upstream has the

@@ -278,7 +278,7 @@ sha256 = "…"
 | Guest image and bundled binaries | `syft` generates the SBOM (SPDX); `grype` scans it, including Go and static binaries. The Rust SBOMs list only crates compiled for the shipped targets | Every build, plus daily on the current `main` lockfile (`scan.yml`) | **Any** finding, of any severity and with or without an upstream fix, that is not recorded in `security/triage.toml` (as not affected, or fixed by one of our patches) |
 | Secrets | GitHub secret scanning with push protection, once the repo is public (on a private repo it needs a paid GitHub plan) | Always | Any detected secret |
 | Provenance | GitHub artifact attestations (build provenance) | Every release | — |
-| Updates | Renovate: Cargo, plus a regex manager for `components.lock.toml` | Daily | — |
+| Updates | Renovate (`.github/renovate.json`): Cargo, GitHub Actions (pinned to digests), plus a regex manager for the `# renovate:` entries in `components.lock.toml` (bumps `version` only; `check-pins` fails until url, sha256 and commit are refreshed). Security alerts at any time | Weekly (Monday) | — |
 
 **Patch deadlines**
 
