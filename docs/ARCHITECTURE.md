@@ -345,7 +345,9 @@ install.sh                         + install.sh.minisig
 2. The SBOM and vulnerability gate runs (previous section).
 3. A maintainer approves the protected `release` environment. CI signs with minisign and uploads to R2 using an API token scoped to that one bucket.
 4. The release goes to the **beta** manifest first. After 48 hours with no regressions, the **stable** manifest is re-signed to point at the same artifacts.
-5. A weekly scheduled job re-signs both manifests to push `expires_at` forward 14 days, so a stale or frozen mirror can't silently hold users back.
+5. A scheduled job re-signs both manifests twice a week to push `expires_at` forward 14 days, so a stale or frozen mirror can't silently hold users back. It runs in its own `resign` environment (no reviewer, `main` only) and re-stamps only manifests that already verify against our key, so it cannot publish anything new.
+6. The root `install.sh` (the documented one-liner) always installs the current **stable** release: publish puts the beta installer under `channels/beta/install.sh`, and promote rebuilds and signs the root `install.sh` from the stable archive after checking it against the verified manifest.
+7. A security release is marked at promote time (`severity`, `advisories`, `prompt_restart` workflow inputs). Promote enforces the minimum time on beta from the patch-deadline table: 48 hours normally, 24 hours for High, none for Critical.
 
 **Signing keys.** Ed25519 (minisign). The private key lives only in the `release` environment secret, which requires a reviewer. The public key is compiled into `sparrowed-daemon` and `install.sh`. To rotate, ship the next public key one release before switching to it.
 

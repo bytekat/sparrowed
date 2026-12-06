@@ -1,16 +1,26 @@
-# Weekly: re-sign both channel manifests with a fresh 14-day expiry so a
-# stale or frozen mirror cannot silently hold users back.
+# Twice a week: re-sign both channel manifests with a fresh 14-day expiry, so
+# a stale or frozen mirror cannot silently hold users back. Two runs a week
+# mean one failed run never lets a manifest expire.
+#
+# Runs in its own `resign` environment: no required reviewer (scheduled runs
+# would otherwise wait for a click every week), but restricted to the main
+# branch. It only re-stamps manifests that already verify against our key, so
+# it cannot publish anything new.
 name: resign
 on:
   schedule:
-    - cron: "41 3 * * 1"
+    - cron: "41 3 * * 1,4"
   workflow_dispatch:
 permissions:
   contents: read
+concurrency:
+  group: release-r2
+  cancel-in-progress: false
 jobs:
   resign:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
-    environment: release
+    environment: resign
     steps:
       - uses: actions/checkout@v4
       - run: sudo apt-get update && sudo apt-get install -y minisign jq
@@ -23,19 +33,30 @@ jobs:
           R2_BUCKET: ${{ vars.R2_BUCKET }}
         run: |
           set -eu
+          [ -n "$BASE" ] || { echo "DOWNLOAD_BASE_URL is not set in the resign environment"; exit 1; }
+          [ -n "$MINISIGN_KEY" ] || { echo "MINISIGN_SECRET_KEY is not set in the resign environment"; exit 1; }
           umask 077
           printf '%s\n' "$MINISIGN_KEY" > key
           mkdir -p out/channels
+          signed=0
           for ch in stable beta; do
-            mkdir -p "out/channels/$ch"
-            curl -fsSL "$BASE/channels/$ch/manifest.json" -o cur.json || continue
+            # 404 means the channel was never published (before the first
+            # release or promote). Anything else is an error, not a skip.
+            code=$(curl -sS -o cur.json -w '%{http_code}' "$BASE/channels/$ch/manifest.json") || { echo "fetching $ch failed"; exit 1; }
+            case "$code" in
+              200) ;;
+              404) echo "$ch: not published yet, skipped"; continue ;;
+              *) echo "$ch: HTTP $code from $BASE"; exit 1 ;;
+            esac
             curl -fsSL "$BASE/channels/$ch/manifest.json.minisig" -o cur.json.minisig
             # Never sign what the bucket serves unless we signed it before.
             minisign -V -p release/keys/current.pub -m cur.json -x cur.json.minisig
             [ "$(jq -r .channel cur.json)" = "$ch" ] || { echo "channel mismatch in $ch manifest"; exit 1; }
+            mkdir -p "out/channels/$ch"
             now=$(date -u +%Y-%m-%dT%H:%M:%SZ); exp=$(date -u -d '+14 days' +%Y-%m-%dT%H:%M:%SZ)
             jq --arg i "$now" --arg e "$exp" '.issued_at=$i | .expires_at=$e' cur.json > "out/channels/$ch/manifest.json"
             release/sign.sh key "out/channels/$ch/manifest.json"
+            signed=$((signed + 1))
           done
           rm -f key
-          release/upload-r2.sh out
+          if [ "$signed" -gt 0 ]; then release/upload-r2.sh out; else echo "nothing published yet"; fi

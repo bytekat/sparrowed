@@ -3,9 +3,11 @@
 # protected `release` environment) sign with minisign and publish to R2 and
 # GitHub Releases (the mirror), on the beta channel.
 #
-# Promote (manual dispatch with promote=true and tag=vX.Y.Z, after 48 h on
-# beta): verify the beta manifest, re-sign it for stable, upload only
-# channels/stable/.
+# Promote (manual dispatch with tag=vX.Y.Z): verify the beta manifest,
+# re-sign it for stable (optionally marked as a security release), rebuild
+# the root install.sh for that stable archive, and upload channels/stable/
+# and install.sh. The minimum time on beta follows the patch deadlines in
+# docs/ARCHITECTURE.md: 48 h normally, 24 h for High, none for Critical.
 name: release
 on:
   push:
@@ -20,6 +22,19 @@ on:
         description: "Release tag to promote, e.g. v0.2.0"
         type: string
         required: true
+      severity:
+        description: "Security release? Severity of the fixed advisories (none = normal release)"
+        type: choice
+        options: [none, low, medium, high, critical]
+        default: none
+      advisories:
+        description: "Space-separated advisory IDs fixed (CVE-..., GHSA-..., GO-...)"
+        type: string
+        default: ""
+      prompt_restart:
+        description: "Ask users to restart the engine now (Critical fixes)"
+        type: boolean
+        default: false
 permissions:
   contents: write
   id-token: write
@@ -97,6 +112,9 @@ jobs:
     needs: [guest, app, scan]
     runs-on: ubuntu-24.04
     environment: release
+    concurrency:
+      group: release-r2
+      cancel-in-progress: false
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -137,15 +155,19 @@ jobs:
             release/make-manifest.sh beta "$BASE" "$out/guest/$gv" "$gv" > "$out/channels/beta/manifest.json"
           release/sign.sh key "$out/channels/beta/manifest.json"
           release/sign.sh key "$archive"
-          release/make-install.sh "$v" "$BASE/app/$v/$(basename "$archive")" "$archive" "$(tail -1 release/keys/current.pub)" > "$out/install.sh"
-          release/sign.sh key "$out/install.sh"
+          # The beta installer lives under channels/beta/; the root install.sh
+          # (the documented one-liner) only ever installs stable, and promote
+          # rewrites it. A beta app on the stable channel would be a downgrade.
+          release/make-install.sh "$v" "$BASE/app/$v/$(basename "$archive")" "$archive" "$(tail -1 release/keys/current.pub)" > "$out/channels/beta/install.sh"
+          release/sign.sh key "$out/channels/beta/install.sh"
           rm -f key
           # GitHub Releases mirror (the client's fallback URLs: <mirror>guest-<v>/<file>, app-<v>/<file>).
-          gh release view "guest-$gv" >/dev/null 2>&1 || gh release create "guest-$gv" --title "guest $gv" --notes "Guest image $gv" "$out"/guest/$gv/*.zst
+          gh release view "guest-$gv" >/dev/null 2>&1 || gh release create "guest-$gv" --target "$GITHUB_SHA" --latest=false \
+            --title "guest $gv" --notes "Guest image $gv" "$out"/guest/$gv/*.zst
           cp "$out/channels/beta/manifest.json" "$out/manifest-beta.json"
           cp "$out/channels/beta/manifest.json.minisig" "$out/manifest-beta.json.minisig"
-          gh release create "app-$v" --title "sparrowed $v" --notes "sparrowed $v (beta)" --prerelease \
-            "$archive" "$archive.minisig" "$out/install.sh" "$out/install.sh.minisig" \
+          gh release create "app-$v" --target "$GITHUB_SHA" --title "sparrowed $v" --notes "sparrowed $v (beta)" --prerelease \
+            "$archive" "$archive.minisig" "$out/channels/beta/install.sh" "$out/channels/beta/install.sh.minisig" \
             "$out/manifest-beta.json" "$out/manifest-beta.json.minisig"
       - env:
           AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
@@ -157,6 +179,9 @@ jobs:
     if: github.event_name == 'workflow_dispatch' && inputs.promote
     runs-on: ubuntu-24.04
     environment: release
+    concurrency:
+      group: release-r2
+      cancel-in-progress: false
     steps:
       - uses: actions/checkout@v4
       - run: sudo apt-get update && sudo apt-get install -y minisign jq
@@ -164,6 +189,9 @@ jobs:
           MINISIGN_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
           BASE: ${{ vars.DOWNLOAD_BASE_URL }}
           TAG: ${{ inputs.tag }}
+          SEVERITY: ${{ inputs.severity }}
+          ADVISORIES: ${{ inputs.advisories }}
+          PROMPT_RESTART: ${{ inputs.prompt_restart }}
           GH_TOKEN: ${{ github.token }}
           AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
@@ -172,17 +200,46 @@ jobs:
         run: |
           set -eu
           case "$TAG" in v[0-9]*.[0-9]*.[0-9]*) ;; *) echo "tag must look like vX.Y.Z"; exit 1 ;; esac
+          [ -n "$BASE" ] || { echo "DOWNLOAD_BASE_URL is not set"; exit 1; }
           v=${TAG#v}
+          # Security metadata: validated here, never interpolated into the script.
+          case "$SEVERITY" in none|low|medium|high|critical) ;; *) echo "bad severity"; exit 1 ;; esac
+          for a in $ADVISORIES; do
+            printf '%s' "$a" | grep -Eqx 'CVE-[0-9]{4}-[0-9]{4,}|GHSA(-[23456789cfghjmpqrvwx]{4}){3}|GO-[0-9]{4}-[0-9]{4,}' ||
+              { echo "bad advisory id: $a"; exit 1; }
+          done
+          if [ "$SEVERITY" = none ]; then
+            [ -z "$ADVISORIES" ] && [ "$PROMPT_RESTART" = false ] || { echo "advisories/prompt_restart need a severity"; exit 1; }
+          else
+            [ -n "$ADVISORIES" ] || { echo "a security release must list its advisories"; exit 1; }
+          fi
+          # Minimum time on beta (docs/ARCHITECTURE.md, patch deadlines).
+          case "$SEVERITY" in critical) min_h=0 ;; high) min_h=24 ;; *) min_h=48 ;; esac
+          created=$(gh release view "app-$v" --json createdAt -q .createdAt)
+          age_h=$(( ($(date -u +%s) - $(date -u -d "$created" +%s)) / 3600 ))
+          [ "$age_h" -ge "$min_h" ] || { echo "app-$v has been on beta for ${age_h} h; ${min_h} h required for severity $SEVERITY"; exit 1; }
           curl -fsSL "$BASE/channels/beta/manifest.json" -o beta.json
           curl -fsSL "$BASE/channels/beta/manifest.json.minisig" -o beta.json.minisig
           minisign -V -p release/keys/current.pub -m beta.json -x beta.json.minisig
           [ "$(jq -r .app.version beta.json)" = "$v" ] || { echo "beta is not $TAG"; exit 1; }
+          # The stable installer pins this exact archive: fetch it and check it
+          # against the verified manifest before building install.sh from it.
+          url=$(jq -r .app.url beta.json); sha=$(jq -r .app.sha256 beta.json)
+          case "$url" in "$BASE"/app/"$v"/*.tar.xz) ;; *) echo "unexpected archive url $url"; exit 1 ;; esac
+          curl -fsSL --proto '=https' "$url" -o archive.tar.xz
+          [ "$(sha256sum archive.tar.xz | cut -d' ' -f1)" = "$sha" ] || { echo "archive does not match the manifest"; exit 1; }
           mkdir -p out/channels/stable
           now=$(date -u +%Y-%m-%dT%H:%M:%SZ); exp=$(date -u -d '+14 days' +%Y-%m-%dT%H:%M:%SZ)
-          jq --arg i "$now" --arg e "$exp" '.channel="stable" | .issued_at=$i | .expires_at=$e' beta.json > out/channels/stable/manifest.json
+          adv=$(printf '%s\n' $ADVISORIES | jq -R . | jq -s 'map(select(length > 0))')
+          jq --arg i "$now" --arg e "$exp" --arg sev "$SEVERITY" --argjson adv "$adv" --argjson pr "$PROMPT_RESTART" \
+            '.channel="stable" | .issued_at=$i | .expires_at=$e
+             | .security = {advisories: $adv, severity: (if $sev == "none" then null else $sev end), prompt_restart: $pr}' \
+            beta.json > out/channels/stable/manifest.json
+          release/make-install.sh "$v" "$url" archive.tar.xz "$(tail -1 release/keys/current.pub)" > out/install.sh
           umask 077; printf '%s\n' "$MINISIGN_KEY" > key
           release/sign.sh key out/channels/stable/manifest.json
-          rm -f key
+          release/sign.sh key out/install.sh
+          rm -f key archive.tar.xz
           release/upload-r2.sh out
           cp out/channels/stable/manifest.json manifest-stable.json
           cp out/channels/stable/manifest.json.minisig manifest-stable.json.minisig
