@@ -46,11 +46,14 @@ jobs:
           for ch in stable beta; do
             # 404 means the channel was never published (before the first
             # release or promote). Anything else is an error, not a skip.
-            code=$(curl -sS -o cur.json -w '%{http_code}' "$BASE/channels/$ch/manifest.json") || { echo "fetching $ch failed"; exit 1; }
+            code=$(curl -sS -D headers.txt -o cur.json -w '%{http_code}' "$BASE/channels/$ch/manifest.json") || { echo "fetching $ch failed"; exit 1; }
             case "$code" in
               200) ;;
               404) echo "$ch: not published yet, skipped"; continue ;;
-              *) echo "$ch: HTTP $code from $BASE"; exit 1 ;;
+              *) echo "$ch: HTTP $code from $BASE"
+                 # cf-mitigated / server show whether Cloudflare's bot protection answered.
+                 grep -iE '^(server|cf-mitigated|cf-ray|content-type):' headers.txt || true
+                 head -c 300 cur.json; echo; exit 1 ;;
             esac
             curl -fsSL "$BASE/channels/$ch/manifest.json.minisig" -o cur.json.minisig
             # Never sign what the bucket serves unless we signed it before.
