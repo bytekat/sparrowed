@@ -161,6 +161,15 @@ jobs:
           release/make-install.sh "$v" "$BASE/app/$v/$(basename "$archive")" "$archive" "$(tail -1 release/keys/current.pub)" > "$out/channels/beta/install.sh"
           release/sign.sh key "$out/channels/beta/install.sh"
           rm -f key
+          # RFC 9116 security.txt on the download host, renewed with every release.
+          mkdir -p "$out/.well-known"
+          {
+            echo "Contact: https://github.com/${GITHUB_REPOSITORY}/security/advisories/new"
+            echo "Expires: $(date -u -d '+365 days' +%Y-%m-%dT%H:%M:%SZ)"
+            echo "Policy: https://github.com/${GITHUB_REPOSITORY}/blob/main/SECURITY.md"
+            echo "Canonical: $BASE/.well-known/security.txt"
+            echo "Preferred-Languages: en"
+          } > "$out/.well-known/security.txt"
           # GitHub Releases mirror (the client's fallback URLs: <mirror>guest-<v>/<file>, app-<v>/<file>).
           gh release view "guest-$gv" >/dev/null 2>&1 || gh release create "guest-$gv" --target "$GITHUB_SHA" --latest=false \
             --title "guest $gv" --notes "Guest image $gv" "$out"/guest/$gv/*.zst
