@@ -88,8 +88,10 @@ if wait_for_block "$data_dev"; then
 			fail "[data-disk] the data disk has filesystem errors e2fsck -p could not repair (exit $rc); your data is untouched; run 'sparrowed repair-disk'"
 		fi
 		[ $rc -ne 0 ] && log "e2fsck repaired the data disk (exit $rc)"
+		# A disk marked clean skips the check above, so damage can first show
+		# up here (e.g. a metadata checksum error: "Bad message").
 		err=$(mount -t ext4 -o noatime "$data_dev" /newroot/mnt/data 2>&1) ||
-			fail "[data-disk] cannot mount the data disk: $err"
+			fail "[data-disk] cannot mount the data disk: $err; your data is untouched; run 'sparrowed repair-disk'"
 	else
 		# Fail closed: only a fully readable, all-zero start counts as blank.
 		dd if="$data_dev" of=/blank.chk bs=1048576 count=4 2>/dev/null ||

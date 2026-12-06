@@ -81,10 +81,11 @@ f.seek(off); f.write(b"\0" * inode_size)
 f.close()
 print(f"   wiped inode 2 at offset {off} (block size {bs}, inode size {inode_size})")
 PY
-before=$(shasum -a 256 "$DISK" | cut -d' ' -f1)
 "$S" start >/dev/null 2>&1 && bad "start succeeded on a damaged disk" || true
+# After the failed start: the kernel records the mount error in the superblock.
+before=$(shasum -a 256 "$DISK" | cut -d' ' -f1)
 "$S" status 2>&1 | grep -q "repair-disk" &&
-	ok "a failed start points at sparrowed repair-disk" || bad "status does not mention repair-disk: $("$S" status 2>&1 | head -5)"
+	ok "a failed start points at sparrowed repair-disk" || bad "status does not mention repair-disk: $("$S" status 2>&1 | grep 'Last error')"
 out=$("$S" repair-disk --yes 2>&1) && rc=0 || rc=$?
 echo "$out" | sed 's/^/   /'
 [ $rc -eq 0 ] && echo "$out" | grep -q 'found and fixed errors' &&
