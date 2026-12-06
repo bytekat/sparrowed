@@ -1,4 +1,4 @@
-# Release (tag vX.Y.Z): build host binaries on macos-14 and the guest on
+# Release (tag vX.Y.Z): build host binaries on macos-15 and the guest on
 # ubuntu-24.04-arm, SBOM + vulnerability gate, then (after approval of the
 # protected `release` environment) sign with minisign and publish to R2 and
 # GitHub Releases (the mirror), on the beta channel.
@@ -61,7 +61,7 @@ jobs:
           path: build/guest/
   app:
     if: github.event_name == 'push'
-    runs-on: macos-14
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable

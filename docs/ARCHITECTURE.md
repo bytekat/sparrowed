@@ -341,7 +341,7 @@ install.sh                         + install.sh.minisig
 
 **Release flow**
 
-1. A git tag starts CI. Host binaries build on a `macos-14` arm64 runner; the guest image builds on `ubuntu-24.04-arm` (both free for public repos).
+1. A git tag starts CI. Host binaries build on a `macos-15` arm64 runner; the guest image builds on `ubuntu-24.04-arm` (both free for public repos).
 2. The SBOM and vulnerability gate runs (previous section).
 3. A maintainer approves the protected `release` environment. CI signs with minisign and uploads to R2 using an API token scoped to that one bucket.
 4. The release goes to the **beta** manifest first. After 48 hours with no regressions, the **stable** manifest is re-signed to point at the same artifacts.
@@ -419,7 +419,7 @@ sparrowed/
 
 | Level | Where it runs | What it covers |
 | --- | --- | --- |
-| Unit | Every PR, on `macos-14` and Ubuntu runners | Config, manifest verification, IPC, port mapping, agent protocol |
+| Unit | Every PR, on `macos-15` and Ubuntu runners | Config, manifest verification, IPC, port mapping, agent protocol |
 | Guest smoke | `ubuntu-24.04-arm`, booting the image in QEMU | Kernel boots, root mounts, `dockerd` answers `/_ping`, kernel feature check |
 | End-to-end | The reference Mac (`make e2e`) | The checklist below |
 
