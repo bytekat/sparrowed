@@ -82,7 +82,7 @@ Upstream Docker releases are preferred over Alpine's `docker` package because pa
 | Device | Contents | Mode | Lifetime |
 | --- | --- | --- | --- |
 | `vda` · `root.erofs` | OS, Docker Engine, agent | Read-only | Replaced by each guest update (A/B slots) |
-| `vdb` · `data.img` (ext4, sparse, 64 GiB max) | `/var/lib/docker`, `/var/lib/containerd`, `/var/lib/sparrowed` | Read-write | Kept across updates; wiped only by `sparrowed reset` |
+| `vdb` · `data.img` (ext4, sparse, 64 GiB max) | `/var/lib/docker`, `/var/lib/containerd`, `/var/lib/sparrowed` | Read-write | Kept across updates; wiped only by `sparrowed reset`; `sparrowed repair-disk` keeps an APFS clone, then boots once with `sparrowed.fsck=repair` (initramfs runs `e2fsck -fy`, boot timeout 30 min) |
 | tmpfs | Overlay upper layer over the **whole** root (so `/etc`, `/var/log` and the mount points for shared folders at any absolute path are writable), plus `/run` | Read-write | Cleared at shutdown |
 
 **Boot sequence**

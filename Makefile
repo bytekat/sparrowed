@@ -13,7 +13,7 @@
 #   make install-dev  install the dev build into ~/.sparrowed (bin, image slot)
 #   make test         unit tests
 #   make lint         fmt, clippy -D warnings, cargo-deny, cargo-audit, lockfile pin check
-#   make e2e          Mac-only end-to-end suite (tests/e2e/run.sh: core, update, fresh-install, app-update)
+#   make e2e          Mac-only end-to-end suite (tests/e2e/run.sh: core, update, fresh-install, app-update, repair-disk)
 #   make sbom scan    syft SBOM + grype scan of guest image and bundled binaries
 
 SHELL := /bin/bash

@@ -16,7 +16,7 @@ use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::rt::TokioIo;
 use serde::Serialize;
 use sparrowed_core::config::ConfigFile;
-use sparrowed_proto::ipc::{ApiResult, ConfigPatch, EngineState, ResetRequest};
+use sparrowed_proto::ipc::{ApiResult, ConfigPatch, EngineState, RepairDiskRequest, ResetRequest};
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use tokio::net::UnixListener;
 use tokio::sync::mpsc;
@@ -215,6 +215,32 @@ async fn route(
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => ok_msg("nothing to reset"),
                 Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+            }
+        }
+        (Method::POST, "/v1/repair-disk") => {
+            let r: RepairDiskRequest = match read_json(req).await {
+                Ok(r) => r,
+                Err(e) => return err(StatusCode::BAD_REQUEST, e),
+            };
+            if !r.confirm {
+                return err(
+                    StatusCode::BAD_REQUEST,
+                    "refusing to repair the data disk without confirm=true",
+                );
+            }
+            // Detached: a client that gives up must not abort a running repair.
+            match tokio::spawn({
+                let engine = engine.clone();
+                async move { engine.repair_disk().await }
+            })
+            .await
+            {
+                Ok(Ok(msg)) => ok_msg(msg),
+                Ok(Err(e)) => err(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
+                Err(e) => err(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("repair task failed: {e}"),
+                ),
             }
         }
         (Method::POST, "/v1/shutdown") => {

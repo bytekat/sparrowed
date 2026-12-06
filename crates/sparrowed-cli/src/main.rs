@@ -23,7 +23,9 @@ use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
 use sparrowed_core::units::format_size;
 use sparrowed_core::Paths;
-use sparrowed_proto::ipc::{ApiResult, ConfigPatch, EngineState, ResetRequest, Status};
+use sparrowed_proto::ipc::{
+    ApiResult, ConfigPatch, EngineState, RepairDiskRequest, ResetRequest, Status,
+};
 
 use crate::client::Client;
 
@@ -80,6 +82,11 @@ enum Cmd {
     Rollback,
     /// Delete all containers, images, volumes and build cache (the data disk).
     Reset {
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Repair the data disk after "[data-disk]" errors (keeps a copy first).
+    RepairDisk {
         #[arg(long)]
         yes: bool,
     },
@@ -187,6 +194,21 @@ async fn run(cli: Cli) -> Result<()> {
             let c = Client::connect(&paths).await?;
             print_result(
                 c.post("/v1/update/rollback", None, Duration::from_secs(30))
+                    .await?,
+            )
+        }
+        Cmd::RepairDisk { yes } => {
+            if !yes && !confirm(
+                "This stops sparrowed (running containers stop), keeps a copy of the data disk \
+                     (instant, no extra space), then checks and repairs it. Continue?",
+            )? {
+                bail!("aborted");
+            }
+            println!("Repairing the data disk; a large disk can take several minutes…");
+            let c = Client::connect(&paths).await?;
+            let body = serde_json::to_vec(&RepairDiskRequest { confirm: true })?;
+            print_result(
+                c.post("/v1/repair-disk", Some(body), Duration::from_secs(35 * 60))
                     .await?,
             )
         }

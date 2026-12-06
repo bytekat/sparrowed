@@ -127,6 +127,14 @@ pub struct ResetRequest {
     pub confirm_wipe_data: bool,
 }
 
+/// `POST /v1/repair-disk` body.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepairDiskRequest {
+    /// Must be `true`: the repair stops the engine and changes the data disk
+    /// (after keeping an APFS clone of it).
+    pub confirm: bool,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

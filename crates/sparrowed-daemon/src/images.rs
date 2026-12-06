@@ -78,6 +78,33 @@ pub fn ensure_data_disk(paths: &Paths, max_bytes: u64) -> Result<PathBuf> {
     Ok(p)
 }
 
+/// Keep the data disk as it is now, next to it, before `repair-disk` changes
+/// it: an APFS clone (`cp -c`, instant, no extra space until either copy
+/// changes). Refuses to go on without a backup.
+pub fn backup_data_disk(disk: &Path) -> Result<PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+    let stamp = jiff::Timestamp::now().strftime("%Y%m%d-%H%M%S").to_string();
+    let backup = disk.with_file_name(format!("data.img.before-repair-{stamp}"));
+    if backup.exists() {
+        bail!("{} already exists; try again in a second", backup.display());
+    }
+    let out = std::process::Command::new("/bin/cp")
+        .arg("-c")
+        .arg(disk)
+        .arg(&backup)
+        .output()
+        .context("running cp -c")?;
+    if !out.status.success() {
+        let _ = std::fs::remove_file(&backup);
+        bail!(
+            "could not back up the data disk ({}); not repairing without a backup",
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+    }
+    std::fs::set_permissions(&backup, std::fs::Permissions::from_mode(0o600))?;
+    Ok(backup)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -112,5 +139,32 @@ mod tests {
         assert_eq!(GuestImage::open(&slot).unwrap().version, "2026.11.1");
         std::fs::write(slot.join("manifest.json"), br#"{"version":"2026.12.0"}"#).unwrap();
         assert_eq!(GuestImage::open(&slot).unwrap().version, "2026.12.0");
+    }
+
+    #[test]
+    fn data_disk_backup_is_a_private_copy_next_to_it() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let disk = dir.path().join("data.img");
+        std::fs::write(&disk, b"ext4 bytes").unwrap();
+        let b = backup_data_disk(&disk).unwrap();
+        assert_eq!(b.parent(), disk.parent());
+        let name = b.file_name().unwrap().to_string_lossy().into_owned();
+        assert!(name.starts_with("data.img.before-repair-"), "{name}");
+        assert_eq!(std::fs::read(&b).unwrap(), b"ext4 bytes");
+        assert_eq!(
+            std::fs::metadata(&b).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        // The original is untouched and still writable on its own.
+        std::fs::write(&disk, b"changed").unwrap();
+        assert_eq!(std::fs::read(&b).unwrap(), b"ext4 bytes");
+    }
+
+    #[test]
+    fn data_disk_backup_fails_without_a_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        let err = backup_data_disk(&dir.path().join("data.img")).unwrap_err();
+        assert!(format!("{err:#}").contains("not repairing without a backup"));
     }
 }

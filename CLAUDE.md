@@ -83,7 +83,7 @@ make install-dev    # install the current build into ~/.sparrowed (dev rig)
 make fetch-guest    # download CI-built guest image instead
 make test           # unit tests (cargo test --workspace)
 make lint           # cargo fmt --check, clippy -D warnings, cargo-deny, cargo-audit
-make e2e            # Mac-only end-to-end suite: tests/e2e/{core,update,fresh-install,app-update}.sh
+make e2e            # Mac-only end-to-end suite: tests/e2e/{core,update,fresh-install,app-update,repair-disk}.sh
 make sbom scan      # syft SBOM + grype scan of guest image and bundled binaries (fails on any untriaged finding)
 ```
 Create these targets in M0 if they don't exist; keep this list in sync with the Makefile.

@@ -25,6 +25,8 @@ use crate::gvproxy::{self, Gvproxy};
 use crate::images;
 
 const BOOT_TIMEOUT: Duration = Duration::from_secs(30);
+/// A repair boot runs `e2fsck -fy` over the whole data disk first.
+const REPAIR_BOOT_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 /// fstrim (≤10 s) + dockerd stopping containers (TERM/20/KILL/5) + margin.
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(45);
 
@@ -92,6 +94,8 @@ pub struct Engine {
     epoch: Instant,
     /// Pre-start hook for guest updates (A/B slot switch, rollback).
     pub updater: crate::update::Updater,
+    /// The next boot runs a full `e2fsck -fy` on the data disk (repair-disk).
+    repair_boot: std::sync::atomic::AtomicBool,
 }
 
 /// One proxied Docker API connection. `activity` holds the last time (ms
@@ -117,6 +121,7 @@ impl Engine {
             host,
             config: RwLock::new(config),
             lifecycle: Mutex::new(None),
+            repair_boot: std::sync::atomic::AtomicBool::new(false),
             vm_fast: StdMutex::new(None),
             state,
             info: StdMutex::new(Info::default()),
@@ -331,6 +336,11 @@ impl Engine {
 
     pub async fn start(self: &Arc<Self>) -> Result<()> {
         let mut guard = self.lifecycle.lock().await;
+        self.start_locked(&mut guard).await
+    }
+
+    /// `start` with the lifecycle lock already held.
+    async fn start_locked(self: &Arc<Self>, guard: &mut Option<Running>) -> Result<()> {
         if guard.is_some() {
             return Ok(());
         }
@@ -375,6 +385,11 @@ impl Engine {
 
     pub async fn stop(self: &Arc<Self>) -> Result<()> {
         let mut guard = self.lifecycle.lock().await;
+        self.stop_locked(&mut guard).await
+    }
+
+    /// `stop` with the lifecycle lock already held.
+    async fn stop_locked(self: &Arc<Self>, guard: &mut Option<Running>) -> Result<()> {
         let Some(r) = guard.take() else {
             if self.state() == EngineState::Error {
                 self.set_state(EngineState::Stopped);
@@ -393,6 +408,40 @@ impl Engine {
     pub async fn restart(self: &Arc<Self>) -> Result<()> {
         self.stop().await?;
         self.start().await
+    }
+
+    /// `sparrowed repair-disk`: stop the engine, keep an APFS clone of the
+    /// data disk, then boot once with a full `e2fsck -fy`. Holds the lifecycle
+    /// lock throughout, so nothing can boot the VM between the stop, the
+    /// backup and the repair boot.
+    pub async fn repair_disk(self: &Arc<Self>) -> Result<String> {
+        let mut guard = self.lifecycle.lock().await;
+        self.stop_locked(&mut guard).await?;
+        let disk = self.paths.data_disk();
+        if !disk.exists() {
+            return Ok("there is no data disk yet; nothing to repair".into());
+        }
+        let backup = images::backup_data_disk(&disk)?;
+        info!(backup = %backup.display(), "data disk backed up; booting with e2fsck -fy");
+        self.repair_boot.store(true, Ordering::SeqCst);
+        let started = self.start_locked(&mut guard).await;
+        self.repair_boot.store(false, Ordering::SeqCst);
+        let report = std::fs::read_to_string(self.paths.console_log())
+            .ok()
+            .and_then(|log| fsck_report(&log));
+        let report = report.unwrap_or_else(|| "e2fsck reported nothing".into());
+        match started {
+            Ok(()) => Ok(format!(
+                "{report}; the engine is running. The disk as it was before the repair is kept at {} \
+                 (it uses no extra space until things change); delete it once everything works: rm '{}'",
+                backup.display(),
+                backup.display()
+            )),
+            Err(e) => Err(e.context(format!(
+                "{report}; the engine did not start. The disk as it was before the repair is kept at {}",
+                backup.display()
+            ))),
+        }
     }
 
     async fn boot(self: &Arc<Self>) -> Result<Running> {
@@ -429,13 +478,14 @@ impl Engine {
             .map(|(i, p)| (format!("s{i}"), p.clone()))
             .collect();
         let rosetta = cfg.vm.rosetta && sparrowed_vm::rosetta_installed() == Some(true);
+        let repair = self.repair_boot.load(Ordering::SeqCst);
         if cfg.vm.rosetta && !rosetta {
             warn!("Rosetta is not installed; linux/amd64 images will not run (sparrowed setup can install it)");
         }
         let spec = VmSpec {
             kernel: image.kernel.clone(),
             initramfs: image.initramfs.clone(),
-            cmdline: kernel_cmdline(&shares, rosetta),
+            cmdline: kernel_cmdline(&shares, rosetta, repair),
             cpus: cfg.vm.cpus,
             memory_bytes: cfg.vm.memory_bytes,
             root_disk: image.root.clone(),
@@ -490,7 +540,14 @@ impl Engine {
             })?;
 
         let gvproxy = Arc::new(Mutex::new(gvproxy));
-        let ready = self.connect_and_wait_ready(&vm, &stop_rx, t0).await;
+        let timeout = if repair {
+            REPAIR_BOOT_TIMEOUT
+        } else {
+            BOOT_TIMEOUT
+        };
+        let ready = self
+            .connect_and_wait_ready(&vm, &stop_rx, t0, timeout)
+            .await;
         let (control, events, docker_version) = match ready {
             Ok(r) => r,
             Err(e) => {
@@ -555,8 +612,9 @@ impl Engine {
         vm: &Arc<Vm>,
         stopped: &watch::Receiver<bool>,
         t0: Instant,
+        timeout: Duration,
     ) -> Result<(ControlClient, mpsc::Receiver<Event>, String)> {
-        let deadline = t0 + BOOT_TIMEOUT;
+        let deadline = t0 + timeout;
         let (control, mut events) = connect_control(vm, stopped, deadline).await?;
         let reply = control
             .call(
@@ -603,7 +661,7 @@ impl Engine {
                 _ = tokio::time::sleep(remaining) => {
                     bail!(
                         "Docker did not become ready within {}s (see {})",
-                        BOOT_TIMEOUT.as_secs(),
+                        timeout.as_secs(),
                         self.paths.console_log().display()
                     );
                 }
@@ -898,10 +956,14 @@ async fn connect_control(
     }
 }
 
-/// Kernel command line: console, quiet, and the share/Rosetta parameters the
-/// guest's `sparrowed-mounts` service reads.
-pub fn kernel_cmdline(shares: &[(String, PathBuf)], rosetta: bool) -> String {
+/// Kernel command line: console, quiet, the share/Rosetta parameters the
+/// guest's `sparrowed-mounts` service reads, and `sparrowed.fsck=repair`
+/// (the initramfs runs `e2fsck -fy` instead of `-p`).
+pub fn kernel_cmdline(shares: &[(String, PathBuf)], rosetta: bool, repair: bool) -> String {
     let mut s = String::from("console=hvc0 quiet");
+    if repair {
+        s.push_str(" sparrowed.fsck=repair");
+    }
     if !shares.is_empty() {
         let list: Vec<String> = shares
             .iter()
@@ -914,6 +976,15 @@ pub fn kernel_cmdline(shares: &[(String, PathBuf)], rosetta: bool) -> String {
         s.push_str(" sparrowed.rosetta=1");
     }
     s
+}
+
+/// The initramfs's repair summary from this boot's console log.
+fn fsck_report(console: &str) -> Option<String> {
+    const TAG: &str = "sparrowed-initramfs: repair: ";
+    console
+        .lines()
+        .rev()
+        .find_map(|l| l.find(TAG).map(|i| l[i + TAG.len()..].trim().to_string()))
 }
 
 fn pct_encode(s: &str) -> String {
@@ -1100,10 +1171,26 @@ mod tests {
             ("s1".to_string(), PathBuf::from("/Volumes/My Disk,2")),
         ];
         assert_eq!(
-            kernel_cmdline(&shares, true),
+            kernel_cmdline(&shares, true, false),
             "console=hvc0 quiet sparrowed.shares=s0:/Users/me,s1:/Volumes/My%20Disk%2C2 sparrowed.rosetta=1"
         );
-        assert_eq!(kernel_cmdline(&[], false), "console=hvc0 quiet");
+        assert_eq!(kernel_cmdline(&[], false, false), "console=hvc0 quiet");
+        assert_eq!(
+            kernel_cmdline(&[], false, true),
+            "console=hvc0 quiet sparrowed.fsck=repair"
+        );
+    }
+
+    #[test]
+    fn fsck_report_takes_the_last_repair_line() {
+        let log = "[   0.100] boot\n\
+                   [   1.200] sparrowed-initramfs: repair: e2fsck -fy found and fixed errors (exit 1)\r\n\
+                   [   1.300] other";
+        assert_eq!(
+            fsck_report(log).as_deref(),
+            Some("e2fsck -fy found and fixed errors (exit 1)")
+        );
+        assert_eq!(fsck_report("[   0.1] nothing here"), None);
     }
 
     #[test]

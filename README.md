@@ -48,6 +48,7 @@ sparrowed config set vm.memory 4GiB # every key: see `config show`
 sparrowed stop | start | restart    # the VM also starts on the first docker command
 sparrowed update | rollback         # signed guest/app updates, A/B slots
 sparrowed doctor                    # checks and advice
+sparrowed repair-disk               # fix a damaged data disk (keeps a copy first)
 sparrowed reset                     # delete all images, containers, volumes
 sparrowed uninstall                 # asks before deleting the data disk
 ```
@@ -99,10 +100,16 @@ Apache-2.0 (see `LICENSE`).
 ## Data disk recovery
 
 If the engine will not start and `sparrowed status` reports
-"[data-disk] … errors e2fsck -p could not repair", your images and volumes are
-still on `~/.sparrowed/vm/data.img`. Until a built-in repair command exists:
+"[data-disk] … errors e2fsck -p could not repair" (for example after a power
+cut), your images and volumes are still on `~/.sparrowed/vm/data.img`. Run:
 
-1. Copy the disk first: `cp -c ~/.sparrowed/vm/data.img ~/data.img.bak` (an APFS clone, instant).
-2. Repair it with e2fsprogs from Homebrew: `brew install e2fsprogs`, then
-   `$(brew --prefix e2fsprogs)/sbin/e2fsck -fy ~/.sparrowed/vm/data.img`.
-3. `sparrowed start`. Only if that fails, `sparrowed reset` (this deletes all Docker data).
+```sh
+sparrowed repair-disk
+```
+
+It stops the engine, keeps a copy of the disk next to it
+(`data.img.before-repair-<date>`, an instant APFS clone that uses no extra
+space until something changes), runs a full `e2fsck -fy` and starts the engine
+again. Once everything works, delete the copy with the `rm` command it prints.
+If the repair fails, the copy is untouched; only then consider `sparrowed reset`
+(this deletes all Docker data).

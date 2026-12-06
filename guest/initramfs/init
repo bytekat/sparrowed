@@ -62,12 +62,30 @@ if wait_for_block "$data_dev"; then
 	mount --bind /dev /newroot/dev
 	mount --bind /proc /newroot/proc
 	fstype=$(blkid "$data_dev" 2>/dev/null | sed -n 's/.*TYPE="\([^"]*\)".*/\1/p')
-	if [ "$fstype" = ext4 ]; then
+	if [ "$fstype" = ext4 ] && [ "$(cmdline_arg sparrowed.fsck)" = repair ]; then
+		# `sparrowed repair-disk` (the host kept a copy of the disk first):
+		# full check, answer yes to every fix. Last lines go to the console.
+		log "repair: checking $data_dev with e2fsck -fy"
+		chroot /newroot /sbin/e2fsck -fy "$data_dev" >/fsck.out 2>&1
+		rc=$?
+		tail -n 15 /fsck.out | sed 's/^/e2fsck: /'
+		rm -f /fsck.out
+		case $rc in
+		0) log "repair: e2fsck -fy found no errors (exit 0)" ;;
+		1 | 2 | 3) log "repair: e2fsck -fy found and fixed errors (exit $rc)" ;;
+		*)
+			log "repair: e2fsck -fy could not fix every error (exit $rc)"
+			fail "[data-disk] e2fsck -fy could not repair the data disk (exit $rc); the copy made before the repair is untouched (see 'Data disk recovery' in the README)"
+			;;
+		esac
+		err=$(mount -t ext4 -o noatime "$data_dev" /newroot/mnt/data 2>&1) ||
+			fail "[data-disk] cannot mount the data disk after the repair: $err"
+	elif [ "$fstype" = ext4 ]; then
 		# Replay/repair after an unclean stop (power loss, forced stop).
 		chroot /newroot /sbin/e2fsck -p "$data_dev" >/dev/null 2>&1
 		rc=$?
 		if [ $rc -ge 4 ]; then
-			fail "[data-disk] the data disk has filesystem errors e2fsck -p could not repair (exit $rc); your data is untouched (see 'Data disk recovery' in the README)"
+			fail "[data-disk] the data disk has filesystem errors e2fsck -p could not repair (exit $rc); your data is untouched; run 'sparrowed repair-disk'"
 		fi
 		[ $rc -ne 0 ] && log "e2fsck repaired the data disk (exit $rc)"
 		err=$(mount -t ext4 -o noatime "$data_dev" /newroot/mnt/data 2>&1) ||
