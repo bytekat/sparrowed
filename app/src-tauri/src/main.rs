@@ -20,7 +20,7 @@ use serde::Deserialize;
 use sparrowed_core::http;
 use sparrowed_core::units::format_size;
 use sparrowed_core::Paths;
-use sparrowed_proto::ipc::{EngineState, Status, UpdateInfo};
+use sparrowed_proto::ipc::{ApiResult, EngineState, Status, UpdateInfo};
 use tauri::image::Image;
 use tauri::menu::{IsMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::tray::TrayIconBuilder;
@@ -60,6 +60,9 @@ struct Snapshot {
     containers: Vec<Container>,
     /// A manual update check is in flight.
     checking_updates: bool,
+    /// A manual update check failed in a way the daemon's update info does
+    /// not show (no answer in time, or an error before it recorded one).
+    check_failure: Option<String>,
 }
 
 /// State shared by the refresh loop and menu clicks.
@@ -72,6 +75,10 @@ struct Shared {
     /// place so an open menu is not rebuilt (and closed) every few seconds.
     live: Mutex<Option<LiveItems>>,
     checking_updates: AtomicBool,
+    /// The last manual check's failure, with the daemon's `last_check` at
+    /// that moment: once the daemon records a newer check, its own result
+    /// replaces this one.
+    check_failure: Mutex<Option<(String, Option<String>)>>,
 }
 
 #[derive(Default)]
@@ -141,7 +148,11 @@ fn usage_lines(s: &Status) -> (String, String) {
 
 /// The result of the last update check, in plain words. `None` when no
 /// check has run yet or an update is on offer (the offer is shown instead).
-fn update_check_line(u: &UpdateInfo) -> Option<String> {
+fn update_check_line(u: Option<&UpdateInfo>, manual_failure: Option<&str>) -> Option<String> {
+    if let Some(e) = manual_failure {
+        return Some(format!("⚠ Update check failed: {}", update_problem(e)));
+    }
+    let u = u?;
     if let Some(e) = &u.last_error {
         return Some(format!("⚠ Update check failed: {}", update_problem(e)));
     }
@@ -154,12 +165,15 @@ fn update_check_line(u: &UpdateInfo) -> Option<String> {
 fn update_problem(err: &str) -> String {
     if err.contains("error: 404") {
         "no release has been published yet".into()
-    } else if ["curl: (6)", "curl: (7)", "curl: (28)", "curl: (35)"]
+    } else if ["curl: (6)", "curl: (7)", "curl: (28)"]
         .iter()
         .any(|c| err.contains(c))
     {
         "can't reach the update server (offline?)".into()
-    } else if err.contains("expired") {
+    } else if ["curl: (35)", "curl: (60)"].iter().any(|c| err.contains(c)) {
+        "no secure connection to the update server (check the Mac's date and time, or a proxy)"
+            .into()
+    } else if err.contains("manifest expired at") {
         "the update information has expired; try again later".into()
     } else if err.contains("issued in the future") {
         "this Mac's clock looks wrong; check the date and time".into()
@@ -369,6 +383,14 @@ fn build_menu(app: &AppHandle, snap: &Snapshot) -> tauri::Result<(Menu<Wry>, Liv
                     &format!("Sparrowed {v} is available — Update…"),
                     true,
                 )?)?;
+            } else if let Some(v) = &u.available_guest {
+                // Offered but not downloaded yet (automatic updates are off).
+                menu.append(&item(
+                    app,
+                    "update",
+                    &format!("Guest image {v} is available — Update…"),
+                    true,
+                )?)?;
             }
             if let Some(r) = &u.last_rollback {
                 let short: String = r.chars().take(80).collect();
@@ -388,12 +410,8 @@ fn build_menu(app: &AppHandle, snap: &Snapshot) -> tauri::Result<(Menu<Wry>, Liv
             menu.append(&item(app, "checking", "Checking for updates…", false)?)?;
         } else {
             menu.append(&item(app, "check-updates", "Check for Updates…", true)?)?;
-            if let Some(line) = snap
-                .status
-                .as_ref()
-                .and_then(|s| s.update.as_ref())
-                .and_then(update_check_line)
-            {
+            let info = snap.status.as_ref().and_then(|s| s.update.as_ref());
+            if let Some(line) = update_check_line(info, snap.check_failure.as_deref()) {
                 menu.append(&item(app, "update-result", &line, false)?)?;
             }
         }
@@ -403,24 +421,37 @@ fn build_menu(app: &AppHandle, snap: &Snapshot) -> tauri::Result<(Menu<Wry>, Liv
     Ok((menu, live))
 }
 
-/// Ask the daemon to check for updates now. The result lands in the update
-/// info of `/v1/status` (offer, "up to date" or the error), which the menu
-/// shows after the next refresh.
-fn check_updates(paths: &Paths) {
-    let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+/// Ask the daemon to check for updates now. The daemon records the result in
+/// the update info of `/v1/status` (offer, "up to date" or its error); an
+/// `Err` here covers what it may not have recorded.
+fn check_updates(paths: &Paths) -> Result<(), String> {
+    let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
-    else {
-        return;
-    };
-    let _ = rt.block_on(http::request(
-        &paths.daemon_socket(),
-        Method::POST,
-        "/v1/update/check",
-        &[],
-        None,
-        UPDATE_CHECK_TIMEOUT,
-    ));
+        .map_err(|e| e.to_string())?;
+    let resp = rt
+        .block_on(http::request(
+            &paths.daemon_socket(),
+            Method::POST,
+            "/v1/update/check",
+            &[],
+            None,
+            UPDATE_CHECK_TIMEOUT,
+        ))
+        .map_err(|_| "sparrowed did not answer; try again".to_string())?;
+    if resp.status.is_success() {
+        return Ok(());
+    }
+    Err(resp
+        .json::<ApiResult>()
+        .ok()
+        .and_then(|r| r.error)
+        .unwrap_or_else(|| format!("sparrowed answered {}", resp.status)))
+}
+
+/// The daemon's `last_check`, if it is reachable.
+fn last_check(paths: &Paths) -> Option<String> {
+    fetch(paths).status?.update?.last_check
 }
 
 fn cli(paths: &Paths) -> std::path::PathBuf {
@@ -431,9 +462,10 @@ fn cli(paths: &Paths) -> std::path::PathBuf {
 /// only when its items change (rebuilding closes an open menu).
 fn layout_key(snap: &Snapshot) -> String {
     format!(
-        "{:?}|{}|{:?}|{:?}",
+        "{:?}|{}|{:?}|{:?}|{:?}",
         snap.daemon_running,
         snap.checking_updates,
+        snap.check_failure,
         snap.status.as_ref().map(|s| (
             s.state,
             &s.docker_version,
@@ -454,26 +486,31 @@ fn layout_key(snap: &Snapshot) -> String {
 
 fn refresh(app: &AppHandle, paths: &Paths, shared: &Arc<Shared>) {
     let mut snap = fetch(paths);
-    snap.checking_updates = shared.checking_updates.load(Ordering::SeqCst);
-    let key = layout_key(&snap);
-    let rebuild = match shared.layout.lock() {
-        Ok(l) if l.as_deref() == Some(key.as_str()) => false,
-        Ok(mut l) => {
-            *l = Some(key);
-            true
-        }
-        Err(_) => true,
-    };
     let handle = app.clone();
     let shared = shared.clone();
+    // Decide and apply on the main thread, reading the shared flags there, so
+    // a slow fetch from before a click cannot bring back an older menu.
     let _ = app.run_on_main_thread(move || {
         let Some(tray) = handle.tray_by_id(TRAY_ID) else {
             return;
         };
-        let Ok(mut live) = shared.live.lock() else {
+        snap.checking_updates = shared.checking_updates.load(Ordering::SeqCst);
+        let daemon_last_check = snap
+            .status
+            .as_ref()
+            .and_then(|s| s.update.as_ref())
+            .and_then(|u| u.last_check.clone());
+        if let Ok(mut f) = shared.check_failure.lock() {
+            if f.as_ref().is_some_and(|(_, at)| *at != daemon_last_check) {
+                *f = None;
+            }
+            snap.check_failure = f.as_ref().map(|(e, _)| e.clone());
+        }
+        let key = layout_key(&snap);
+        let (Ok(mut layout), Ok(mut live)) = (shared.layout.lock(), shared.live.lock()) else {
             return;
         };
-        if !rebuild {
+        if layout.as_deref() == Some(key.as_str()) {
             // Same items: update the live numbers in place.
             if let (Some(st), Some(l)) = (snap.status.as_ref(), live.as_mut()) {
                 let text = usage_lines(st);
@@ -489,9 +526,12 @@ fn refresh(app: &AppHandle, paths: &Paths, shared: &Arc<Shared>) {
             }
             return;
         }
+        // Remember the layout only once its menu is built, so a failed build
+        // is retried on the next refresh.
         if let Ok((menu, items)) = build_menu(&handle, &snap) {
             let _ = tray.set_menu(Some(menu));
             *live = Some(items);
+            *layout = Some(key);
             let tip = match snap.status.as_ref().map(|s| s.state) {
                 Some(s) => format!("Sparrowed — engine {s}"),
                 None => "Sparrowed — daemon not running".into(),
@@ -539,9 +579,17 @@ fn main() {
                             }
                             "check-updates" => {
                                 if !shared.checking_updates.swap(true, Ordering::SeqCst) {
+                                    if let Ok(mut f) = shared.check_failure.lock() {
+                                        *f = None;
+                                    }
                                     // Show "Checking for updates…" right away.
                                     refresh(&app, &paths, &shared);
-                                    check_updates(&paths);
+                                    let before = last_check(&paths);
+                                    if let Err(e) = check_updates(&paths) {
+                                        if let Ok(mut f) = shared.check_failure.lock() {
+                                            *f = Some((e, before));
+                                        }
+                                    }
                                     shared.checking_updates.store(false, Ordering::SeqCst);
                                 }
                             }
@@ -676,24 +724,45 @@ mod tests {
             last_error: None,
             last_rollback: None,
         };
-        assert_eq!(update_check_line(&u), None, "never checked");
+        assert_eq!(update_check_line(Some(&u), None), None, "never checked");
         u.last_check = Some("2026-12-06T10:00:00Z".into());
         assert_eq!(
-            update_check_line(&u).as_deref(),
+            update_check_line(Some(&u), None).as_deref(),
             Some("✓ Sparrowed is up to date")
         );
         u.available_app = Some("0.2.0".into());
-        assert_eq!(update_check_line(&u), None, "the offer is shown instead");
+        assert_eq!(
+            update_check_line(Some(&u), None),
+            None,
+            "the offer is shown instead"
+        );
         u.last_error = Some(
             "download failed: https://downloads.sparrowed.com/stable/manifest.json: curl: (22) The requested URL returned error: 404".into(),
         );
         assert_eq!(
-            update_check_line(&u).as_deref(),
+            update_check_line(Some(&u), None).as_deref(),
             Some("⚠ Update check failed: no release has been published yet")
+        );
+        assert_eq!(
+            update_check_line(None, None),
+            None,
+            "daemon unreachable, nothing to say"
+        );
+        assert_eq!(
+            update_check_line(Some(&u), Some("sparrowed did not answer; try again")).as_deref(),
+            Some("⚠ Update check failed: sparrowed did not answer; try again"),
+            "a failure the daemon did not record wins"
         );
         assert!(
             update_problem("download failed: x: curl: (6) Could not resolve host")
                 .contains("can't reach")
+        );
+        assert!(
+            update_problem(
+                "download failed: x: curl: (60) SSL certificate problem: certificate has expired"
+            )
+            .contains("no secure connection"),
+            "an expired TLS certificate is not an expired manifest"
         );
         assert!(
             update_problem("manifest expired at 2026-12-01T00:00:00Z; refusing")
@@ -705,5 +774,47 @@ mod tests {
         );
         assert!(update_problem("manifest is signed with unknown key \"AB\"").contains("signature"));
         assert_eq!(update_problem(&"x".repeat(200)).len(), 70);
+    }
+
+    #[test]
+    fn live_numbers_do_not_rebuild_the_menu() {
+        let snap = |stats: Option<Stats>| Snapshot {
+            daemon_running: true,
+            status: Some(status(stats)),
+            ..Snapshot::default()
+        };
+        let busy = Stats {
+            cpu_percent: Some(80.0),
+            mem_available_kib: 1 << 20,
+            data_disk_used_bytes: 5 << 30,
+            ..Stats::default()
+        };
+        let idle = Stats {
+            cpu_percent: Some(1.0),
+            mem_available_kib: 3 << 20,
+            data_disk_used_bytes: 6 << 30,
+            ..Stats::default()
+        };
+        let key = layout_key(&snap(Some(busy.clone())));
+        assert_eq!(
+            key,
+            layout_key(&snap(Some(idle))),
+            "only live numbers changed"
+        );
+        assert_ne!(
+            key,
+            layout_key(&snap(None)),
+            "the disk line appears or goes"
+        );
+        let checking = Snapshot {
+            checking_updates: true,
+            ..snap(Some(busy.clone()))
+        };
+        assert_ne!(key, layout_key(&checking));
+        let failed = Snapshot {
+            check_failure: Some("x".into()),
+            ..snap(Some(busy))
+        };
+        assert_ne!(key, layout_key(&failed));
     }
 }

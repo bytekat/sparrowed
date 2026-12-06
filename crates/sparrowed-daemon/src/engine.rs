@@ -1077,6 +1077,13 @@ async fn event_loop(
 }
 
 /// Clock sync (every 60 s and right after the Mac wakes from sleep) and a
+/// Fill `s.cpu_percent` from the previous sample of this boot, then keep `s`
+/// as the next previous sample.
+fn add_cpu_percent(prev: &mut Option<Stats>, s: &mut Stats) {
+    s.cpu_percent = prev.as_ref().and_then(|p| s.cpu_percent_since(p));
+    *prev = Some(s.clone());
+}
+
 /// stats poll used for status and idle detection.
 ///
 /// Wake detection: `Instant` (mach_absolute_time) does not advance while the
@@ -1131,8 +1138,7 @@ async fn clock_and_stats(engine: Arc<Engine>, control: Arc<StdMutex<ControlClien
                 if s.running_containers > 0 {
                     engine.touch();
                 }
-                s.cpu_percent = prev_stats.as_ref().and_then(|p| s.cpu_percent_since(p));
-                prev_stats = Some(s.clone());
+                add_cpu_percent(&mut prev_stats, &mut s);
                 engine.with_info(|i| i.stats = Some(s));
             }
         }
@@ -1168,6 +1174,23 @@ pub async fn idle_watch(engine: Arc<Engine>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cpu_percent_needs_two_samples_of_the_same_boot() {
+        let at = |busy, total| Stats {
+            cpu_busy_ticks: busy,
+            cpu_total_ticks: total,
+            ..Stats::default()
+        };
+        let mut prev = None;
+        let mut s = at(100, 1000);
+        add_cpu_percent(&mut prev, &mut s);
+        assert_eq!(s.cpu_percent, None, "first sample");
+        let mut s = at(300, 2000);
+        add_cpu_percent(&mut prev, &mut s);
+        assert_eq!(s.cpu_percent, Some(20.0));
+        assert_eq!(prev.map(|p| p.cpu_total_ticks), Some(2000));
+    }
 
     #[test]
     fn cmdline_encodes_shares() {
