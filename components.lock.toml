@@ -103,9 +103,9 @@ utmps-static = "0.1.3.3-r0"
 
 [docker_credential_osxkeychain]
 # renovate: datasource=github-releases depName=docker/docker-credential-helpers extractVersion=^v(?<version>.+)$
-version = "0.9.12"
-url = "https://github.com/docker/docker-credential-helpers/releases/download/v0.9.12/docker-credential-osxkeychain-v0.9.12.darwin-arm64"
-sha256 = "0e43ec22d3fd186b2d69a3c76fd9ac0a1ae4ec4f2c2b2e4ee156e048c8258cb0"
+version = "0.9.13"
+url = "https://github.com/docker/docker-credential-helpers/releases/download/v0.9.13/docker-credential-osxkeychain-v0.9.13.darwin-arm64"
+sha256 = "72512a79a6f1757a0b104548614dedc9de26825efcb6a4ee3e719be25578ccc2"
 
 # ---------------------------------------------------------------------------
 # Built from source (`make third-party`, see third_party/README.md).
