@@ -45,7 +45,7 @@ scanned properly).
   pins the busybox tarball and every Alpine patch by sha512, and `abuild
   verify` checks them; the install and trigger scripts, which sha512sums does
   not cover, are pinned in `scripts`. The rebuilt packages keep Alpine's
-  version (1.37.0-r31) so scanners keep matching future advisories.
+  version (1.37.0-r32) so scanners keep matching future advisories.
 - `[alpine.source_build_tools]`: the C toolchain, libseccomp and abuild in
   the build container (`make lock-guest` resolves them). The static libraries
   that end up inside shipped binaries (musl, libseccomp, utmps, skalibs) are

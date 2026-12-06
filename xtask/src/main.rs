@@ -187,6 +187,15 @@ fn fetch(root: &Path, url: &str, sha: &str, dest: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Renovate's marker for the kernel (`.github/renovate.json` matches it on the
+/// line right above `version`), rewritten with the block on every lock-guest.
+fn kernel_renovate(branch: &str, pkg: &str) -> String {
+    format!(
+        "# renovate: datasource=repology depName=alpine_{}/{pkg} versioning=loose",
+        branch.replace('.', "_")
+    )
+}
+
 fn set_alpine_packages(root: &Path, list: &Path) -> Result<()> {
     let mut pkgs = BTreeMap::new();
     let mut kernel = None;
@@ -216,6 +225,12 @@ fn set_alpine_packages(root: &Path, list: &Path) -> Result<()> {
     let (kpkg, kver) = kernel.context("resolver output has no kernel:<pkg>=<version> line")?;
     let p = root.join(LOCKFILE);
     let text = fs::read_to_string(&p)?;
+    let branch = text
+        .parse::<toml::Table>()
+        .ok()
+        .and_then(|t| Some(t.get("alpine")?.get("branch")?.as_str()?.to_string()))
+        .context("lockfile has no alpine.branch")?;
+    let marker = kernel_renovate(&branch, &kpkg);
     let (head, rest) = text
         .split_once(BEGIN_PKGS)
         .context("lockfile has no BEGIN alpine.packages marker")?;
@@ -228,7 +243,7 @@ fn set_alpine_packages(root: &Path, list: &Path) -> Result<()> {
         block.push_str(&format!("{} = \"{v}\"\n", toml_key(n)));
     }
     block.push_str(&format!(
-        "\n[alpine.kernel]\npackage = \"{kpkg}\"\nversion = \"{kver}\"\n"
+        "\n[alpine.kernel]\npackage = \"{kpkg}\"\n{marker}\nversion = \"{kver}\"\n"
     ));
     block.push_str("\n# Build-container tools (not shipped, except busybox-static as the initramfs shell)\n[alpine.build_tools]\n");
     for (n, v) in &build {
@@ -457,6 +472,23 @@ url = "https://x/aports/raw/abc/main/busybox/APKBUILD"
     fn the_real_lockfile_is_consistent() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
         assert!(stale_urls(&load_lock(root).unwrap()).is_empty());
+    }
+
+    #[test]
+    fn kernel_keeps_its_renovate_marker() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let text = fs::read_to_string(root.join(LOCKFILE)).unwrap();
+        let lock = load_lock(root).unwrap();
+        let k = lock["alpine"]["kernel"].as_table().unwrap();
+        let marker = kernel_renovate(
+            lock["alpine"]["branch"].as_str().unwrap(),
+            k["package"].as_str().unwrap(),
+        );
+        let version = format!("version = \"{}\"", k["version"].as_str().unwrap());
+        assert!(
+            text.contains(&format!("{marker}\n{version}")),
+            "missing: {marker}"
+        );
     }
 
     #[test]
