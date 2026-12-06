@@ -37,6 +37,10 @@ jobs:
           [ -n "$MINISIGN_KEY" ] || { echo "MINISIGN_SECRET_KEY is not set in the resign environment"; exit 1; }
           umask 077
           printf '%s\n' "$MINISIGN_KEY" > key
+          # Self-test first: the secret must be the main key in current.pub,
+          # even when no channel is published yet.
+          echo "key self-test" > selftest
+          release/sign.sh key selftest
           mkdir -p out/channels
           signed=0
           for ch in stable beta; do

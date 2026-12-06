@@ -15,20 +15,23 @@ There are two keys (decision S1, option A):
 The secret keys never touch a repository or this Mac's disk: `make-keys.sh`
 creates them on a RAM disk that is erased when ejected.
 
-## Creating them (once, before the first release)
+## Created 6 Dec 2026
 
-1. Run `release/keys/make-keys.sh` and follow what it prints (back up, add
-   the GitHub secret, send the two public key lines to Claude, eject).
-2. Claude then adds both public keys to `RELEASE_KEYS` and commits the main
-   public key as `release/keys/current.pub`.
+| Key id | minisign key id | Public key file |
+| --- | --- | --- |
+| `sparrowed-2026a` (main) | `B39C388C9275ED64` | `current.pub` |
+| `sparrowed-2026b` (standby) | `202866C106E6E664` | `standby.pub` |
 
-Until then the release, promote and resign jobs fail closed and the updater
-rejects every manifest.
+Made with `make-keys.sh` (re-run it only to make new keys). Both public keys
+are in `RELEASE_KEYS`; a unit test keeps the files and the list in sync, and
+`release/sign.sh` verifies every signature against `current.pub`, so a GitHub
+secret that is not the main key fails the job instead of shipping.
 
 ## If the main key is lost or leaks
 
 Sign the next release with the standby key (`KEY_ID=sparrowed-2026b`, its
-secret in the GitHub environments), and in that release remove
+secret in the GitHub environments, `PUBKEY=release/keys/standby.pub` for
+sign.sh, or swap `current.pub` and `standby.pub`), and in that release remove
 `sparrowed-2026a` from `RELEASE_KEYS` and add a new standby. Installed copies
 that have not updated yet still trust the old key, so after a leak also
 publish an advisory telling users to update.
