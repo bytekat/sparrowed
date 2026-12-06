@@ -2,7 +2,7 @@
 # Make the release signing keys (decision S1, option A). Run this yourself;
 # it never uploads anything and nothing it creates touches a repository.
 #
-# It creates a 4 MB RAM disk, generates a main key (sparrowed-2026a) and a
+# It creates a 16 MB RAM disk, generates a main key (sparrowed-2026a) and a
 # standby key (sparrowed-2026b), each protected by its own password, plus a
 # password-free copy of the main key for GitHub Actions. When you eject the
 # RAM disk, everything on it is gone, so back the keys up first (the steps
@@ -11,8 +11,14 @@ set -eu
 vol=/Volumes/SparrowedKeys
 command -v minisign >/dev/null || { echo "install minisign first: brew install minisign"; exit 1; }
 [ ! -e "$vol" ] || { echo "$vol already exists; eject it first: hdiutil detach $vol"; exit 1; }
-dev=$(hdiutil attach -nomount ram://8192 | awk '{print $1}')
-diskutil erasevolume APFS SparrowedKeys "$dev" >/dev/null
+# 16 MB, HFS+: APFS refuses volumes this small (error -69850).
+dev=$(hdiutil attach -nomount ram://32768 | awk '{print $1}')
+# If anything below fails, remove the RAM disk (and any partial key on it).
+ok=0
+trap '[ "$ok" = 1 ] || { cd /; hdiutil detach "$dev" -force >/dev/null 2>&1; echo "failed; the RAM disk was removed, nothing was kept"; }' EXIT
+diskutil erasevolume HFS+ SparrowedKeys "$dev" >/dev/null
+# Keep Spotlight from indexing the key files.
+mdutil -i off "$vol" >/dev/null 2>&1 || true
 cd "$vol"
 umask 077
 
@@ -50,3 +56,4 @@ cat <<TXT
 D. When A to C are done, eject the RAM disk (this erases it):
      hdiutil detach $vol
 TXT
+ok=1
