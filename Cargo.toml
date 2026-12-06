@@ -5,7 +5,7 @@ members = [
     "crates/sparrowed-proto",
     "crates/sparrowed-vm",
     "crates/sparrowed-update",
-    "crates/sparrowedd",
+    "crates/sparrowed-daemon",
     "crates/sparrowed-cli",
     "crates/sparrowed-agent",
     "xtask",

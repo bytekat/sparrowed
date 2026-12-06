@@ -148,17 +148,17 @@ fn uid() -> String {
         .unwrap_or_else(|_| "501".into())
 }
 
-/// The sparrowedd binary: next to this CLI, else in ~/.sparrowed/bin.
+/// The sparrowed-daemon binary: next to this CLI, else in ~/.sparrowed/bin.
 fn daemon_binary(paths: &Paths) -> PathBuf {
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
-            let p = dir.join("sparrowedd");
+            let p = dir.join("sparrowed-daemon");
             if p.exists() {
                 return p;
             }
         }
     }
-    paths.bin_dir().join("sparrowedd")
+    paths.bin_dir().join("sparrowed-daemon")
 }
 
 fn docker_cli(paths: &Paths) -> PathBuf {
@@ -241,7 +241,7 @@ fn plist_body(paths: &Paths, daemon: &Path) -> String {
 		<integer>10240</integer>
 	</dict>
 	<key>StandardErrorPath</key>
-	<string>{logs}/sparrowedd.stderr.log</string>
+	<string>{logs}/daemon.stderr.log</string>
 </dict>
 </plist>
 "#,
@@ -352,7 +352,7 @@ pub async fn setup(paths: &Paths, a: SetupArgs) -> Result<()> {
     // 3. LaunchAgent.
     if !a.no_launch_agent {
         let plist = launch_agent_plist()?;
-        let daemon = paths.bin_dir().join("sparrowedd");
+        let daemon = paths.bin_dir().join("sparrowed-daemon");
         let daemon = if daemon.exists() {
             daemon
         } else {
@@ -375,7 +375,7 @@ pub async fn setup(paths: &Paths, a: SetupArgs) -> Result<()> {
         );
         if unchanged && loaded {
             // Re-running setup (e.g. to switch context) must not restart the engine.
-            println!("✓ sparrowedd already starts at login (LaunchAgent {LAUNCHD_LABEL})");
+            println!("✓ sparrowed-daemon already starts at login (LaunchAgent {LAUNCHD_LABEL})");
         } else {
             if let Ok(c) = Client::connect(paths).await {
                 if let Ok(st) = c.get_json::<Status>("/v1/status").await {
@@ -383,7 +383,7 @@ pub async fn setup(paths: &Paths, a: SetupArgs) -> Result<()> {
                     if running > 0
                         && !a.yes
                         && !confirm(&format!(
-                            "Installing the LaunchAgent restarts sparrowedd and stops {running} running container(s). Continue?"
+                            "Installing the LaunchAgent restarts sparrowed-daemon and stops {running} running container(s). Continue?"
                         ))?
                     {
                         bail!("aborted; run `sparrowed setup` again when your containers can stop");
@@ -405,7 +405,7 @@ pub async fn setup(paths: &Paths, a: SetupArgs) -> Result<()> {
                     .args(["bootstrap", &domain])
                     .arg(&plist),
             ) {
-                println!("✓ sparrowedd starts at login (LaunchAgent {LAUNCHD_LABEL}); the VM stays off until Docker is used");
+                println!("✓ sparrowed-daemon starts at login (LaunchAgent {LAUNCHD_LABEL}); the VM stays off until Docker is used");
             } else {
                 println!(
                     "! could not load the LaunchAgent; start the daemon with `sparrowed start`"
@@ -525,9 +525,9 @@ pub async fn uninstall(paths: &Paths, a: UninstallArgs) -> Result<()> {
     }
     if had_agent {
         let _ = std::fs::remove_file(&plist);
-        println!("✓ Stopped sparrowedd and removed the LaunchAgent");
+        println!("✓ Stopped sparrowed-daemon and removed the LaunchAgent");
     } else {
-        println!("✓ Stopped sparrowedd");
+        println!("✓ Stopped sparrowed-daemon");
     }
 
     // Docker context: only if it points at this home; switch away first if
@@ -676,7 +676,7 @@ pub async fn doctor(paths: &Paths) -> Result<()> {
         &format!("macOS {macos}: needs 14 or later"),
     );
 
-    let daemon = paths.bin_dir().join("sparrowedd");
+    let daemon = paths.bin_dir().join("sparrowed-daemon");
     let daemon = if daemon.exists() {
         daemon
     } else {
@@ -693,9 +693,9 @@ pub async fn doctor(paths: &Paths) -> Result<()> {
         .unwrap_or(false);
     check(
         ent,
-        "sparrowedd has the virtualization entitlement",
+        "sparrowed-daemon has the virtualization entitlement",
         &format!(
-            "{} lacks com.apple.security.virtualization; re-sign: codesign -s - --force --entitlements sparrowedd.entitlements {}",
+            "{} lacks com.apple.security.virtualization; re-sign: codesign -s - --force --entitlements sparrowed-daemon.entitlements {}",
             daemon.display(),
             daemon.display()
         ),
@@ -750,7 +750,7 @@ pub async fn doctor(paths: &Paths) -> Result<()> {
 
     match Client::connect(paths).await {
         Ok(c) => {
-            println!("✓ sparrowedd is running");
+            println!("✓ sparrowed-daemon is running");
             if let Ok(s) = c.get_json::<Status>("/v1/status").await {
                 for p in s.ports.iter().filter(|p| p.error.is_some()) {
                     problems += 1;
@@ -768,7 +768,7 @@ pub async fn doctor(paths: &Paths) -> Result<()> {
             }
         }
         Err(_) => println!(
-            "- sparrowedd is not running (it starts on `sparrowed start` or at login after setup)"
+            "- sparrowed-daemon is not running (it starts on `sparrowed start` or at login after setup)"
         ),
     }
 
@@ -829,9 +829,9 @@ mod tests {
     #[test]
     fn plist_is_well_formed() {
         let p = Paths::new("/Users/x/.sparrowed");
-        let body = plist_body(&p, Path::new("/Users/x/.sparrowed/bin/sparrowedd"));
-        assert!(body.contains("<string>dev.sparrowed.sparrowedd</string>"));
-        assert!(body.contains("<string>/Users/x/.sparrowed/bin/sparrowedd</string>"));
+        let body = plist_body(&p, Path::new("/Users/x/.sparrowed/bin/sparrowed-daemon"));
+        assert!(body.contains(&format!("<string>{LAUNCHD_LABEL}</string>")));
+        assert!(body.contains("<string>/Users/x/.sparrowed/bin/sparrowed-daemon</string>"));
         assert!(body.contains("<key>SuccessfulExit</key>"));
         let out = Command::new("/usr/bin/plutil")
             .args(["-lint", "-"])

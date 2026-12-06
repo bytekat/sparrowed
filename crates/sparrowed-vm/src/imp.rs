@@ -192,7 +192,7 @@ impl Vm {
         // SAFETY: `config` is a fully constructed configuration object.
         unsafe { config.validateWithError() }.map_err(|e| VmError::Config(ns_error(&e)))?;
 
-        let queue = DispatchQueue::new("dev.sparrowed.vm", DispatchQueueAttr::SERIAL);
+        let queue = DispatchQueue::new("com.sparrowed.vm", DispatchQueueAttr::SERIAL);
         // SAFETY: valid configuration and a serial queue, as the API requires.
         let vm = unsafe {
             VZVirtualMachine::initWithConfiguration_queue(

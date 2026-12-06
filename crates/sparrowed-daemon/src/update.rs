@@ -238,11 +238,13 @@ impl Updater {
             .staging_dir()
             .join(format!("app-{v}"))
             .join(format!("sparrowed-{v}"));
-        dir.join("bin/sparrowedd").exists().then_some((v, dir))
+        dir.join("bin/sparrowed-daemon")
+            .exists()
+            .then_some((v, dir))
     }
 
     /// Install a staged app release: binaries are replaced atomically by
-    /// rename, `sparrowedd` is re-signed with the entitlement and the menu-bar
+    /// rename, `sparrowed-daemon` is re-signed with the entitlement and the menu-bar
     /// app is swapped. Only call while the engine is stopped. The caller then
     /// exits so launchd starts the new daemon.
     pub fn install_staged_app(&self) -> Result<Option<String>> {
@@ -276,14 +278,14 @@ impl Updater {
             std::fs::copy(&src, &tmp)?;
             std::fs::rename(&tmp, bin.join(&name))?;
         }
-        let ent = dir.join("entitlements/sparrowedd.entitlements");
+        let ent = dir.join("entitlements/sparrowed-daemon.entitlements");
         let st = std::process::Command::new("/usr/bin/codesign")
             .args(["-s", "-", "--force", "--entitlements"])
             .arg(&ent)
-            .arg(bin.join("sparrowedd"))
+            .arg(bin.join("sparrowed-daemon"))
             .status()?;
         if !st.success() {
-            bail!("could not re-sign sparrowedd");
+            bail!("could not re-sign sparrowed-daemon");
         }
         let new_app = dir.join("Sparrowed.app");
         if new_app.is_dir() {
@@ -542,9 +544,9 @@ fn unpack_app(staging: &Path, version: &str, archive: &Path) -> Result<PathBuf> 
     }
     let root = partial.join(format!("sparrowed-{version}"));
     for need in [
-        "bin/sparrowedd",
+        "bin/sparrowed-daemon",
         "bin/sparrowed",
-        "entitlements/sparrowedd.entitlements",
+        "entitlements/sparrowed-daemon.entitlements",
     ] {
         if !root.join(need).is_file() {
             let _ = std::fs::remove_dir_all(&partial);

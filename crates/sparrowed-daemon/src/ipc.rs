@@ -1,5 +1,5 @@
 //! IPC API for the CLI and the menu-bar app: HTTP/1.1 + JSON over
-//! `~/.sparrowed/run/sparrowedd.sock` (mode 0600), versioned under `/v1`.
+//! `~/.sparrowed/run/daemon.sock` (mode 0600), versioned under `/v1`.
 
 use std::convert::Infallible;
 use std::pin::Pin;
@@ -219,7 +219,7 @@ async fn route(
         }
         (Method::POST, "/v1/shutdown") => {
             let _ = shutdown.send(()).await;
-            ok_msg("sparrowedd is shutting down")
+            ok_msg("sparrowed-daemon is shutting down")
         }
         _ => err(StatusCode::NOT_FOUND, format!("no such endpoint: {path}")),
     }

@@ -1,6 +1,6 @@
 # sparrowed — developer entry points. Keep in sync with CLAUDE.md "Commands".
 #
-#   make build        host crates (debug) + ad-hoc codesign sparrowedd
+#   make build        host crates (debug) + ad-hoc codesign sparrowed-daemon
 #   make release      host crates (release) + codesign
 #   make agent        cross-compile sparrowed-agent (aarch64-unknown-linux-musl)
 #   make third-party  build dockerd, containerd, runc, busybox (in a Linux container) and the docker
@@ -24,7 +24,7 @@ CARGO_PROFILE_FLAG := $(if $(filter release,$(PROFILE)),--release,)
 TARGET_DIR := target/$(PROFILE)
 AGENT_TARGET := aarch64-unknown-linux-musl
 AGENT_BIN := target/$(AGENT_TARGET)/release-agent/sparrowed-agent
-ENTITLEMENTS := entitlements/sparrowedd.entitlements
+ENTITLEMENTS := entitlements/sparrowed-daemon.entitlements
 GUEST_VERSION ?= $(shell cat guest/VERSION)
 # Container CLI used for `make guest` (docker, or sparrowed's own docker from M2 on).
 CONTAINER ?= docker
@@ -35,17 +35,17 @@ CTR := $(CONTAINER) $(if $(CONTAINER_CONTEXT),--context $(CONTAINER_CONTEXT),)
         test lint e2e sbom scan clean lock-env third-party third-party-linux third-party-darwin
 
 build:
-	cargo build $(CARGO_PROFILE_FLAG) -p sparrowedd -p sparrowed-cli
+	cargo build $(CARGO_PROFILE_FLAG) -p sparrowed-daemon -p sparrowed-cli
 	$(MAKE) codesign PROFILE=$(PROFILE)
 
 release:
 	$(MAKE) build PROFILE=release
 
-# sparrowedd needs com.apple.security.virtualization; never ship it unsigned.
+# sparrowed-daemon needs com.apple.security.virtualization; never ship it unsigned.
 codesign:
-	codesign -s - --force --entitlements $(ENTITLEMENTS) $(TARGET_DIR)/sparrowedd
-	@codesign -d --entitlements - $(TARGET_DIR)/sparrowedd 2>/dev/null | grep -q com.apple.security.virtualization \
-		&& echo "codesign: $(TARGET_DIR)/sparrowedd has the virtualization entitlement"
+	codesign -s - --force --entitlements $(ENTITLEMENTS) $(TARGET_DIR)/sparrowed-daemon
+	@codesign -d --entitlements - $(TARGET_DIR)/sparrowed-daemon 2>/dev/null | grep -q com.apple.security.virtualization \
+		&& echo "codesign: $(TARGET_DIR)/sparrowed-daemon has the virtualization entitlement"
 
 # Native musl build on arm64 Linux (CI); zig-based cross build on macOS.
 AGENT_CARGO := $(if $(filter Linux-aarch64,$(shell uname -s)-$(shell uname -m)),cargo build,cargo zigbuild)

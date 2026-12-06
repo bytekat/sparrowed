@@ -1,8 +1,8 @@
 //! Sparrowed menu-bar app: engine state, start/stop, containers grouped by
 //! Compose project, resource use and update notices.
 //!
-//! It is a thin client of `sparrowedd` over IPC
-//! (`~/.sparrowed/run/sparrowedd.sock`): engine state from `/v1/status` and
+//! It is a thin client of `sparrowed-daemon` over IPC
+//! (`~/.sparrowed/run/daemon.sock`): engine state from `/v1/status` and
 //! containers from `/v1/containers`, which the daemon answers without
 //! counting it as Docker activity and without booting a stopped VM.
 

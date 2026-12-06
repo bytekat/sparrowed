@@ -6,7 +6,7 @@
 #      and a downgrade
 #   3. a deliberately broken guest image rolls back automatically
 #
-# Uses a throwaway minisign key in tests/keys/ (gitignored) and a sparrowedd
+# Uses a throwaway minisign key in tests/keys/ (gitignored) and a sparrowed-daemon
 # built with the `test-keys` feature (trusts $SPARROWED_UPDATE_TEST_PUBKEY and
 # http://127.0.0.1). Needs: make guest done for version A (installed) and
 # GUEST_DIST = a guest dist dir (Image.zst, initramfs.zst, root.erofs.zst).
@@ -39,13 +39,13 @@ mkdir -p "$KEYS"
 SPARROWED_UPDATE_TEST_PUBKEY=$(tail -1 "$KEYS/test.pub")
 export SPARROWED_UPDATE_TEST_PUBKEY
 
-echo "== building sparrowedd with test-keys"
-cargo build -q --release -p sparrowedd -p sparrowed-cli --features sparrowedd/test-keys --target-dir target/testkeys
+echo "== building sparrowed-daemon with test-keys"
+cargo build -q --release -p sparrowed-daemon -p sparrowed-cli --features sparrowed-daemon/test-keys --target-dir target/testkeys
 rm -rf "$E"
 mkdir -p "$SPARROWED_HOME/bin" "$SPARROWED_HOME/images/$A"
-for b in sparrowedd sparrowed; do install -m 0755 target/testkeys/release/$b "$SPARROWED_HOME/bin/$b"; done
+for b in sparrowed-daemon sparrowed; do install -m 0755 target/testkeys/release/$b "$SPARROWED_HOME/bin/$b"; done
 for t in gvproxy docker; do install -m 0755 build/host-tools/$t "$SPARROWED_HOME/bin/$t"; done
-codesign -s - --force --entitlements entitlements/sparrowedd.entitlements "$SPARROWED_HOME/bin/sparrowedd" 2>/dev/null
+codesign -s - --force --entitlements entitlements/sparrowed-daemon.entitlements "$SPARROWED_HOME/bin/sparrowed-daemon" 2>/dev/null
 for f in Image initramfs root.erofs; do zstd -q -d "$GUEST_DIST/$f.zst" -o "$SPARROWED_HOME/images/$A/$f"; done
 ln -s "$A" "$SPARROWED_HOME/images/current"
 printf '[update]\nurl = "http://127.0.0.1:%s"\nauto = false\n' "$PORT" >"$SPARROWED_HOME/config.toml"
@@ -53,9 +53,9 @@ printf '[update]\nurl = "http://127.0.0.1:%s"\nauto = false\n' "$PORT" >"$SPARRO
 srv_pid=
 cleanup() {
 	[ -n "$srv_pid" ] && kill "$srv_pid" 2>/dev/null || true
-	curl -s --unix-socket "$SPARROWED_HOME/run/sparrowedd.sock" -X POST http://x/v1/shutdown >/dev/null 2>&1 || true
+	curl -s --unix-socket "$SPARROWED_HOME/run/daemon.sock" -X POST http://x/v1/shutdown >/dev/null 2>&1 || true
 	i=0
-	while pgrep -f "$SPARROWED_HOME/bin/sparrowedd" >/dev/null && [ $i -lt 120 ]; do sleep 0.25; i=$((i + 1)); done
+	while pgrep -f "$SPARROWED_HOME/bin/sparrowed-daemon" >/dev/null && [ $i -lt 120 ]; do sleep 0.25; i=$((i + 1)); done
 	rm -rf "$E"
 }
 trap cleanup EXIT

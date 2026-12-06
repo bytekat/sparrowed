@@ -6,7 +6,7 @@
 # Runs release/install.sh from a local release server into an ISOLATED home
 # (SPARROWED_HOME, DOCKER_CONFIG and SPARROWED_APP_DIR under /tmp), so the
 # developer's real ~/.sparrowed, ~/.docker and ~/Applications are untouched.
-# The archive's sparrowedd is built with `test-keys` so it trusts the
+# The archive's sparrowed-daemon is built with `test-keys` so it trusts the
 # throwaway key in tests/keys/ for the local manifest.
 set -eu
 repo=$(cd "$(dirname "$0")/../.." && pwd)
@@ -31,8 +31,8 @@ mkdir -p "$KEYS"
 SPARROWED_UPDATE_TEST_PUBKEY=$(tail -1 "$KEYS/test.pub")
 export SPARROWED_UPDATE_TEST_PUBKEY
 
-echo "== building release binaries (sparrowedd with test-keys)"
-cargo build -q --release -p sparrowedd -p sparrowed-cli --features sparrowedd/test-keys --target-dir target/testkeys
+echo "== building release binaries (sparrowed-daemon with test-keys)"
+cargo build -q --release -p sparrowed-daemon -p sparrowed-cli --features sparrowed-daemon/test-keys --target-dir target/testkeys
 rm -rf "$REL" "$E"
 mkdir -p "$REL/channels/stable" "$REL/guest/$G" "$REL/app/$V" "$E"
 app=""
@@ -48,8 +48,8 @@ release/make-install.sh "$V" "http://127.0.0.1:$PORT/app/$V/$(basename "$archive
 srv=$!
 cleanup() {
 	kill "$srv" 2>/dev/null || true
-	if [ -S "$SPARROWED_HOME/run/sparrowedd.sock" ]; then
-		curl -s --unix-socket "$SPARROWED_HOME/run/sparrowedd.sock" -X POST http://x/v1/shutdown >/dev/null 2>&1 || true
+	if [ -S "$SPARROWED_HOME/run/daemon.sock" ]; then
+		curl -s --unix-socket "$SPARROWED_HOME/run/daemon.sock" -X POST http://x/v1/shutdown >/dev/null 2>&1 || true
 	fi
 }
 trap cleanup EXIT
@@ -78,8 +78,8 @@ else
 	exit 1
 fi
 "$SPARROWED_HOME/bin/sparrowed" status | head -3
-codesign -d --entitlements - "$SPARROWED_HOME/bin/sparrowedd" 2>&1 | grep -q com.apple.security.virtualization &&
-	ok "installed sparrowedd carries the virtualization entitlement" || bad "entitlement missing"
+codesign -d --entitlements - "$SPARROWED_HOME/bin/sparrowed-daemon" 2>&1 | grep -q com.apple.security.virtualization &&
+	ok "installed sparrowed-daemon carries the virtualization entitlement" || bad "entitlement missing"
 [ -d "$SPARROWED_APP_DIR/Sparrowed.app" ] && ok "Sparrowed.app installed" || echo "SKIP: no app bundle in archive"
 
 echo "== reset"
@@ -95,7 +95,7 @@ echo "   left behind: $left"
 [ "$left" = "$SPARROWED_HOME/vm $SPARROWED_HOME/vm/data.img " ] && ok "uninstall --keep-data kept only the data disk" || bad "unexpected files: $left"
 [ ! -e "$SPARROWED_APP_DIR/Sparrowed.app" ] && ok "app removed" || bad "app still installed"
 ls "$DOCKER_CONFIG/contexts/meta" 2>/dev/null | grep -q . && bad "docker context left behind" || ok "docker context removed"
-pgrep -f "$SPARROWED_HOME/bin/sparrowedd" >/dev/null && bad "daemon still running" || ok "daemon stopped"
+pgrep -f "$SPARROWED_HOME/bin/sparrowed-daemon" >/dev/null && bad "daemon still running" || ok "daemon stopped"
 pgrep -f "$SPARROWED_HOME/bin/gvproxy" >/dev/null && bad "gvproxy still running" || ok "gvproxy stopped"
 
 echo "== uninstall --delete-data"

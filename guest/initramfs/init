@@ -7,7 +7,7 @@
 # 3. mount the ext4 data disk (vdb), formatting it only if it is completely blank
 # 4. switch_root into OpenRC
 #
-# Any failure powers the VM off; sparrowedd reports the reason from console.log.
+# Any failure powers the VM off; sparrowed-daemon reports the reason from console.log.
 
 /bin/busybox mkdir -p /proc /sys /dev /bin /sbin /usr/bin /usr/sbin
 /bin/busybox --install -s

@@ -12,12 +12,12 @@ repo=$(cd "$(dirname "$0")/../.." && pwd)
 
 mkdir -p "$home/bin" "$home/images" "$home/run" "$home/logs" "$home/vm"
 chmod 700 "$home" "$home/run"
-for b in sparrowedd sparrowed; do
+for b in sparrowed-daemon sparrowed; do
 	install -m 0755 "$repo/$target/$b" "$home/bin/$b.new"
 	mv -f "$home/bin/$b.new" "$home/bin/$b"
 done
 # Copying keeps the signature, but re-sign to be sure the entitlement is there.
-codesign -s - --force --entitlements "$repo/entitlements/sparrowedd.entitlements" "$home/bin/sparrowedd"
+codesign -s - --force --entitlements "$repo/entitlements/sparrowed-daemon.entitlements" "$home/bin/sparrowed-daemon"
 for t in gvproxy docker docker-compose docker-buildx docker-credential-osxkeychain; do
 	install -m 0755 "$repo/build/host-tools/$t" "$home/bin/$t"
 done

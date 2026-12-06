@@ -9,7 +9,7 @@ discuss: 12, 14, 16, 18, 19, and the daemon's name (`sparrowedd` or
 
 | # | Decision | Why | To change |
 | --- | --- | --- | --- |
-| 1 | Name: **sparrowed** everywhere. CLI `sparrowed`, daemon `sparrowedd`, `~/.sparrowed`, context `sparrowed`, launchd label `dev.sparrowed.sparrowedd`, app `Sparrowed.app` | Literal substitution for "berth"/"berthd", as asked | A rename is mostly mechanical (crate names, paths, label) |
+| 1 | Name: **sparrowed** everywhere. CLI `sparrowed`, daemon `sparrowedd`, `~/.sparrowed`, context `sparrowed`, launchd label `dev.sparrowed.sparrowedd`, app `Sparrowed.app`. **Changed 6 Dec:** daemon `sparrowed-daemon` (runtime files `run/daemon.sock`, `run/daemon.pid`, `logs/daemon.log`), reverse-DNS prefix `com.sparrowed.*` (label `com.sparrowed.daemon`, app `com.sparrowed.Sparrowed`) | Literal substitution for "berth"/"berthd", as asked. The 6 Dec change: you own sparrowed.com, not sparrowed.dev, and nothing had shipped, so no migration was needed | A rename is mostly mechanical (crate names, paths, label) |
 | 2 | Moved `docs/CLAUDE.md` to the repo root | Claude Code only loads `./CLAUDE.md` automatically | `git mv CLAUDE.md docs/` |
 | 3 | Git identity for this repo: `mubasheerck <mck.bytekat@gmail.com>` (repo-local config). **Changed 6 Nov** from the previous identity; the unpushed commits were rewritten to match (same trees and dates), and the old history is on the local branch `backup/pre-email-rewrite` | Your choice on review. The remote is the bytekat account (via the `github-bytekat` SSH alias) | `git config user.name …`, `git config user.email …` |
 | 4 | **Nothing was pushed** to `git@github-bytekat:bytekat/sparrowed.git` | Pushing publishes; left for you | `git push -u origin main` |

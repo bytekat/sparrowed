@@ -293,7 +293,8 @@ impl Engine {
             tokio::task::spawn_blocking(move || vm.connect(DOCKER_PORT, Duration::from_secs(3)))
                 .await??;
         let mut s = fd_to_stream(fd)?;
-        let req = format!("GET {path} HTTP/1.0\r\nHost: docker\r\nUser-Agent: sparrowedd\r\n\r\n");
+        let req =
+            format!("GET {path} HTTP/1.0\r\nHost: docker\r\nUser-Agent: sparrowed-daemon\r\n\r\n");
         s.write_all(req.as_bytes()).await?;
         let mut raw = Vec::new();
         tokio::time::timeout(Duration::from_secs(5), s.read_to_end(&mut raw))
@@ -559,7 +560,7 @@ impl Engine {
         };
         if h.protocol != PROTOCOL_VERSION {
             bail!(
-                "guest agent speaks protocol {} but sparrowedd needs {PROTOCOL_VERSION}; update the guest image",
+                "guest agent speaks protocol {} but sparrowed-daemon needs {PROTOCOL_VERSION}; update the guest image",
                 h.protocol
             );
         }
@@ -669,18 +670,18 @@ impl Engine {
                     .map(|n| n == sparrowed_core::LAUNCHD_LABEL)
                     .unwrap_or(false);
                 if under_launchd {
-                    info!(version = %v, "exiting so launchd starts the updated sparrowedd");
+                    info!(version = %v, "exiting so launchd starts the updated sparrowed-daemon");
                 } else {
                     // Started by `sparrowed start`: launch the new daemon ourselves.
                     use std::os::unix::process::CommandExt;
                     let spawned =
-                        std::process::Command::new(self.paths.bin_dir().join("sparrowedd"))
+                        std::process::Command::new(self.paths.bin_dir().join("sparrowed-daemon"))
                             .stdin(std::process::Stdio::null())
                             .stdout(std::process::Stdio::null())
                             .stderr(std::process::Stdio::null())
                             .process_group(0)
                             .spawn();
-                    info!(version = %v, ok = spawned.is_ok(), "started the updated sparrowedd");
+                    info!(version = %v, ok = spawned.is_ok(), "started the updated sparrowed-daemon");
                 }
                 drop(guard);
                 std::process::exit(75);

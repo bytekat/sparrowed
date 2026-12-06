@@ -11,6 +11,9 @@ mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 install -m 0755 "$bin" "$app/Contents/MacOS/Sparrowed"
 here=$(cd "$(dirname "$0")/.." && pwd)
 cp "$here/app/src-tauri/icons/icon.png" "$app/Contents/Resources/icon.png"
+# One source for the bundle id: the Tauri runtime reads the same value.
+bundle_id=$(/usr/bin/plutil -extract identifier raw -o - "$here/app/src-tauri/tauri.conf.json")
+[ -n "$bundle_id" ] || { echo "no identifier in tauri.conf.json" >&2; exit 1; }
 cat >"$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -18,7 +21,7 @@ cat >"$app/Contents/Info.plist" <<PLIST
 <dict>
 	<key>CFBundleName</key><string>Sparrowed</string>
 	<key>CFBundleDisplayName</key><string>Sparrowed</string>
-	<key>CFBundleIdentifier</key><string>dev.sparrowed.app</string>
+	<key>CFBundleIdentifier</key><string>$bundle_id</string>
 	<key>CFBundleVersion</key><string>$version</string>
 	<key>CFBundleShortVersionString</key><string>$version</string>
 	<key>CFBundleExecutable</key><string>Sparrowed</string>

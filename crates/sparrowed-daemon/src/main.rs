@@ -1,4 +1,4 @@
-//! `sparrowedd`: the sparrowed daemon. Runs as the user (normally under a
+//! `sparrowed-daemon`: the sparrowed daemon. Runs as the user (normally under a
 //! launchd LaunchAgent), owns the VM, serves the Docker socket and the IPC API.
 
 mod control;
@@ -24,7 +24,7 @@ use tracing::{error, info};
 fn main() -> Result<()> {
     let foreground = std::env::args().any(|a| a == "--foreground" || a == "-f");
     if std::env::args().any(|a| a == "--version" || a == "-V") {
-        println!("sparrowedd {}", sparrowed_core::VERSION);
+        println!("sparrowed-daemon {}", sparrowed_core::VERSION);
         return Ok(());
     }
     let paths = Paths::from_env()?;
@@ -48,7 +48,7 @@ fn main() -> Result<()> {
         .build()?;
     let res = rt.block_on(run(paths, host, config));
     if let Err(e) = &res {
-        error!(error = %format!("{e:#}"), "sparrowedd exiting");
+        error!(error = %format!("{e:#}"), "sparrowed-daemon exiting");
     }
     rt.shutdown_timeout(Duration::from_secs(2));
     res
@@ -60,7 +60,7 @@ async fn bind_private(path: &Path) -> Result<UnixListener> {
     if path.exists() {
         if tokio::net::UnixStream::connect(path).await.is_ok() {
             bail!(
-                "{} is in use: another sparrowedd is running",
+                "{} is in use: another sparrowed-daemon is running",
                 path.display()
             );
         }
@@ -77,7 +77,7 @@ async fn run(paths: Paths, host: HostInfo, config: sparrowed_core::Config) -> Re
         home = %paths.root.display(),
         cpus = config.vm.cpus,
         memory_mib = config.vm.memory_bytes >> 20,
-        "sparrowedd starting"
+        "sparrowed-daemon starting"
     );
     if let Some(note) = update::check_app_update_health(&paths) {
         tracing::warn!(%note, "app update rollback");
@@ -125,6 +125,6 @@ async fn run(paths: Paths, host: HostInfo, config: sparrowed_core::Config) -> Re
     ] {
         let _ = std::fs::remove_file(p);
     }
-    info!("sparrowedd stopped");
+    info!("sparrowed-daemon stopped");
     Ok(())
 }

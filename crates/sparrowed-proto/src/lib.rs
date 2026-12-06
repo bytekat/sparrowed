@@ -1,4 +1,4 @@
-//! Wire types shared by `sparrowedd`, the `sparrowed` CLI, the menu-bar app and
+//! Wire types shared by `sparrowed-daemon`, the `sparrowed` CLI, the menu-bar app and
 //! `sparrowed-agent`.
 //!
 //! * [`control`]: host <-> guest JSON-lines RPC on vsock port [`CONTROL_PORT`].

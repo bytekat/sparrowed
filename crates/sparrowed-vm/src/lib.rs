@@ -2,7 +2,7 @@
 //!
 //! All `VZ*` objects are created by [`Vm::start`] and afterwards touched only
 //! on one serial dispatch queue owned by the [`Vm`]. Callers (the tokio side
-//! of `sparrowedd`) use the blocking methods on [`Vm`], which post work to
+//! of `sparrowed-daemon`) use the blocking methods on [`Vm`], which post work to
 //! that queue and wait on channels; wrap them in `spawn_blocking`.
 //!
 //! This is the only crate in the workspace that contains `unsafe` code.

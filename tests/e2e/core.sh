@@ -80,8 +80,8 @@ done
 [ "$synced" = yes ] && ok "guest clock skewed by 1 h re-synced (drift ${d}s)" || bad "clock not re-synced"
 
 echo "== idle memory"
-mem=$(ps -o rss= -p "$(pgrep -x sparrowedd | head -1)","$(pgrep -x gvproxy | head -1)" | awk '{s+=$1} END {printf "%d", s/1024}')
-[ "$mem" -lt 60 ] && ok "sparrowedd + gvproxy = ${mem} MB (< 60 MB)" || bad "sparrowedd + gvproxy = ${mem} MB"
+mem=$(ps -o rss= -p "$(pgrep -x sparrowed-daemon | head -1)","$(pgrep -x gvproxy | head -1)" | awk '{s+=$1} END {printf "%d", s/1024}')
+[ "$mem" -lt 60 ] && ok "sparrowed-daemon + gvproxy = ${mem} MB (< 60 MB)" || bad "sparrowed-daemon + gvproxy = ${mem} MB"
 
 echo "== idle stop (1 minute) and on-demand restart"
 "$S" config set vm.idle_stop 1m >/dev/null

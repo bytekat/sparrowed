@@ -1,4 +1,4 @@
-//! IPC client for `sparrowedd` (HTTP over `~/.sparrowed/run/sparrowedd.sock`).
+//! IPC client for `sparrowed-daemon` (HTTP over `~/.sparrowed/run/daemon.sock`).
 
 use std::io::Write;
 use std::path::PathBuf;
@@ -21,7 +21,7 @@ impl Client {
         let socket = paths.daemon_socket();
         let c = Client { socket };
         c.ping().await.context(
-            "sparrowedd is not running (run `sparrowed start`, or `sparrowed setup` to start it at login)",
+            "sparrowed-daemon is not running (run `sparrowed start`, or `sparrowed setup` to start it at login)",
         )?;
         Ok(c)
     }
@@ -43,7 +43,7 @@ impl Client {
             }
             if Instant::now() > deadline {
                 bail!(
-                    "sparrowedd did not start; see {}",
+                    "sparrowed-daemon did not start; see {}",
                     paths.daemon_log().display()
                 );
             }

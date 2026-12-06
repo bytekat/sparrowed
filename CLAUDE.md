@@ -1,7 +1,7 @@
 # CLAUDE.md — Sparrowed
 
 Sparrowed (formerly the placeholder codename Berth) is a minimal, open-source container engine for Apple-silicon Macs:
-one Rust daemon (`sparrowedd`) boots a small Alpine Linux VM through Apple's Virtualization framework
+one Rust daemon (`sparrowed-daemon`) boots a small Alpine Linux VM through Apple's Virtualization framework
 and runs the upstream Docker Engine inside it. Users keep using the normal `docker` / `docker compose` CLI.
 
 **The source of truth is `docs/ARCHITECTURE.md`. Read it before doing anything.**
@@ -16,7 +16,7 @@ and runs the upstream Docker Engine inside it. Users keep using the normal `dock
   `docs/ARCHITECTURE.md` instead of silently working around it. Record measured results and settled
   "verify" items in its "Open decisions and risks" table.
 - **Small, reviewable commits.** One logical change per commit; commit at the end of each milestone.
-  Conventional commit messages (`feat(sparrowedd): …`, `fix(agent): …`).
+  Conventional commit messages (`feat(sparrowed-daemon): …`, `fix(agent): …`).
 - Prefer reusing proven components (gvproxy, Alpine packages, Docker static binaries) over writing new
   ones. Keep scope to what the doc lists for v1; note ideas for later in `docs/IDEAS.md`.
 - Ask before adding any new third-party dependency, crate, or service.
@@ -45,8 +45,8 @@ and runs the upstream Docker Engine inside it. Users keep using the normal `dock
 - **Building the guest image needs Linux.** Until Sparrowed itself works (M2), use the existing container
   runtime on this Mac (`make guest`) or download CI artifacts (`make fetch-guest`). From M2 on, Sparrowed
   builds its own guest image.
-- `sparrowedd` needs the `com.apple.security.virtualization` entitlement. After every build:
-  `codesign -s - --force --entitlements entitlements/sparrowedd.entitlements target/<profile>/sparrowedd`
+- `sparrowed-daemon` needs the `com.apple.security.virtualization` entitlement. After every build:
+  `codesign -s - --force --entitlements entitlements/sparrowed-daemon.entitlements target/<profile>/sparrowed-daemon`
   (wire this into the build/`make` targets so it is never forgotten).
 - GitHub-hosted macOS arm64 runners **cannot run VMs** (no nested virtualization). VM-dependent tests
   run locally via `make e2e`; CI runs unit tests, builds, guest smoke tests (QEMU on Linux) and scans.
@@ -58,7 +58,7 @@ crates/sparrowed-core     config, paths, logging, shared types
 crates/sparrowed-proto    host↔guest and CLI↔daemon messages (serde)
 crates/sparrowed-vm       Virtualization framework wrapper (macOS only; objc2-virtualization)
 crates/sparrowed-update   manifest verification, downloads, A/B slots
-crates/sparrowedd         daemon
+crates/sparrowed-daemon   daemon
 crates/sparrowed-cli      `sparrowed` binary
 crates/sparrowed-agent    guest agent (aarch64-unknown-linux-musl, static)
 app/                  Tauri 2 menu-bar app
@@ -72,7 +72,7 @@ tests/e2e/            Mac-only end-to-end tests
 ## Commands
 
 ```
-make build          # all host crates + ad-hoc codesign sparrowedd
+make build          # all host crates + ad-hoc codesign sparrowed-daemon
 make agent          # cross-compile sparrowed-agent (musl)
 make third-party    # build dockerd, containerd, runc, busybox, docker CLI, buildx, compose, gvproxy from pinned sources + fixes
 make guest          # build kernel Image, initramfs, root.erofs (needs a Linux container runtime)

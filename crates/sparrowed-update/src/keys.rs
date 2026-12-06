@@ -1,4 +1,4 @@
-//! Public keys trusted for update manifests, compiled into `sparrowedd`.
+//! Public keys trusted for update manifests, compiled into `sparrowed-daemon`.
 //!
 //! The private release key lives only in the protected GitHub `release`
 //! environment (never on a developer machine). To rotate: add the next key

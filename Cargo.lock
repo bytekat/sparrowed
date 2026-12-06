@@ -928,6 +928,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "sparrowed-daemon"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "jiff",
+ "libc",
+ "serde",
+ "serde_json",
+ "sparrowed-core",
+ "sparrowed-proto",
+ "sparrowed-update",
+ "sparrowed-vm",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "sparrowed-proto"
 version = "0.1.0"
 dependencies = [
@@ -967,28 +989,6 @@ dependencies = [
  "sparrowed-proto",
  "tempfile",
  "thiserror",
- "tracing",
-]
-
-[[package]]
-name = "sparrowedd"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "http-body-util",
- "hyper",
- "hyper-util",
- "jiff",
- "libc",
- "serde",
- "serde_json",
- "sparrowed-core",
- "sparrowed-proto",
- "sparrowed-update",
- "sparrowed-vm",
- "tempfile",
- "thiserror",
- "tokio",
  "tracing",
 ]
 

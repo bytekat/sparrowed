@@ -4,11 +4,11 @@
 //! ~/.sparrowed/
 //!   config.toml          user settings (every key optional)
 //!   bin/                 docker, docker-credential-osxkeychain, gvproxy
-//!   run/                 docker.sock, sparrowedd.sock, gvproxy sockets   (0700)
+//!   run/                 docker.sock, daemon.sock, gvproxy sockets   (0700)
 //!   images/<version>/    kernel Image, initramfs, root.erofs (+ manifest copy)
 //!   images/current  ->   active slot;  images/previous -> rollback slot
 //!   vm/data.img          persistent Docker data disk
-//!   logs/                sparrowedd.log, console.log (rotated)
+//!   logs/                daemon.log, console.log (rotated)
 //!   staging/             in-progress update downloads
 //! ```
 //!
@@ -51,10 +51,10 @@ impl Paths {
         self.run_dir().join("docker.sock")
     }
     pub fn daemon_socket(&self) -> PathBuf {
-        self.run_dir().join("sparrowedd.sock")
+        self.run_dir().join("daemon.sock")
     }
     pub fn daemon_pid(&self) -> PathBuf {
-        self.run_dir().join("sparrowedd.pid")
+        self.run_dir().join("daemon.pid")
     }
     pub fn gvproxy_api_socket(&self) -> PathBuf {
         self.run_dir().join("gvproxy-api.sock")
@@ -90,7 +90,7 @@ impl Paths {
         self.root.join("logs")
     }
     pub fn daemon_log(&self) -> PathBuf {
-        self.logs_dir().join("sparrowedd.log")
+        self.logs_dir().join("daemon.log")
     }
     pub fn console_log(&self) -> PathBuf {
         self.logs_dir().join("console.log")

@@ -26,8 +26,8 @@ export SPARROWED_UPDATE_TEST_PUBKEY
 S=$SPARROWED_HOME/bin/sparrowed
 
 echo "== building $OLD and $NEW"
-cargo build -q --release -p sparrowedd -p sparrowed-cli --features sparrowedd/test-keys --target-dir target/testkeys
-SPARROWED_VERSION=$NEW cargo build -q --release -p sparrowedd -p sparrowed-cli --features sparrowedd/test-keys --target-dir target/testkeys-next
+cargo build -q --release -p sparrowed-daemon -p sparrowed-cli --features sparrowed-daemon/test-keys --target-dir target/testkeys
+SPARROWED_VERSION=$NEW cargo build -q --release -p sparrowed-daemon -p sparrowed-cli --features sparrowed-daemon/test-keys --target-dir target/testkeys-next
 rm -rf "$REL" "$E"
 mkdir -p "$REL/channels/stable" "$REL/guest/$G" "$E"
 a_old=$(release/package.sh "$OLD" target/testkeys/release build/host-tools "" "$REL/app/$OLD")
@@ -49,8 +49,8 @@ env PATH=/usr/bin:/bin:/usr/sbin:/sbin SPARROWED_INSTALL_ALLOW_LOCALHOST_HTTP=1 
 	SPARROWED_SETUP_ARGS="--no-use-context --no-launch-agent" sh "$REL/install.sh" >/dev/null 2>&1 </dev/null
 "$S" start >/dev/null
 "$SPARROWED_HOME/bin/docker" --context sparrowed run -d --name busy alpine:3.24 sleep 600 >/dev/null
-before=$("$S" status | sed -n 's/^Versions: *sparrowedd \([^ ]*\).*/\1/p')
-[ "$before" = "$OLD" ] && ok "installed sparrowedd $OLD" || bad "installed version $before"
+before=$("$S" status | sed -n 's/^Versions: *sparrowed-daemon \([^ ]*\).*/\1/p')
+[ "$before" = "$OLD" ] && ok "installed sparrowed-daemon $OLD" || bad "installed version $before"
 
 echo "== publish app $NEW"
 publish APP_VERSION="$NEW" APP_ARCHIVE="$a_new"
@@ -59,20 +59,20 @@ echo "$out"
 case "$out" in *"sparrowed $NEW downloaded"*) ok "app $NEW downloaded, verified and staged" ;; *) bad "update: $out" ;; esac
 sleep 8
 "$SPARROWED_HOME/bin/docker" --context sparrowed ps --format '{{.Names}}' | grep -q busy && ok "running container untouched while the engine runs" || bad "container disturbed"
-now=$("$S" status | sed -n 's/^Versions: *sparrowedd \([^ ]*\).*/\1/p')
+now=$("$S" status | sed -n 's/^Versions: *sparrowed-daemon \([^ ]*\).*/\1/p')
 [ "$now" = "$OLD" ] && ok "update waits while the engine runs (still $OLD)" || bad "updated while running ($now)"
 
 echo "== stop the engine -> update installs"
 "$S" stop >/dev/null
 i=0
-while [ -S "$SPARROWED_HOME/run/sparrowedd.sock" ] && [ $i -lt 60 ]; do sleep 0.5; i=$((i + 1)); done
-[ ! -S "$SPARROWED_HOME/run/sparrowedd.sock" ] && ok "daemon installed the update and exited for restart" || bad "daemon did not restart"
+while [ -S "$SPARROWED_HOME/run/daemon.sock" ] && [ $i -lt 60 ]; do sleep 0.5; i=$((i + 1)); done
+[ ! -S "$SPARROWED_HOME/run/daemon.sock" ] && ok "daemon installed the update and exited for restart" || bad "daemon did not restart"
 "$S" start >/dev/null
-after=$("$S" status | sed -n 's/^Versions: *sparrowedd \([^ ]*\).*/\1/p')
-[ "$after" = "$NEW" ] && ok "sparrowedd now reports $NEW" || bad "sparrowedd reports $after"
+after=$("$S" status | sed -n 's/^Versions: *sparrowed-daemon \([^ ]*\).*/\1/p')
+[ "$after" = "$NEW" ] && ok "sparrowed-daemon now reports $NEW" || bad "sparrowed-daemon reports $after"
 "$S" --version | grep -q "$NEW" && ok "CLI replaced too ($("$S" --version))" || bad "CLI version"
-codesign -d --entitlements - "$SPARROWED_HOME/bin/sparrowedd" 2>&1 | grep -q com.apple.security.virtualization &&
-	ok "new sparrowedd re-signed with the entitlement" || bad "entitlement missing after update"
+codesign -d --entitlements - "$SPARROWED_HOME/bin/sparrowed-daemon" 2>&1 | grep -q com.apple.security.virtualization &&
+	ok "new sparrowed-daemon re-signed with the entitlement" || bad "entitlement missing after update"
 [ -d "$SPARROWED_APP_DIR/Sparrowed.app" ] && ok "menu-bar app installed by the update" || bad "app not installed"
 "$SPARROWED_HOME/bin/docker" --context sparrowed ps -a --format '{{.Names}}' | grep -q busy && ok "containers and data kept across the app update" || bad "container lost"
 

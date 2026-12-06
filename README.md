@@ -1,7 +1,7 @@
 # sparrowed
 
 A minimal, open-source container engine for Apple-silicon Macs. One Rust
-daemon (`sparrowedd`) boots a small Alpine Linux VM through Apple's
+daemon (`sparrowed-daemon`) boots a small Alpine Linux VM through Apple's
 Virtualization framework and runs the upstream Docker Engine inside it. You
 keep using the normal `docker` and `docker compose` commands.
 
@@ -45,7 +45,7 @@ sparrowed uninstall                 # asks before deleting the data disk
 ## Building
 
 ```sh
-make build          # host binaries (+ ad-hoc codesign of sparrowedd with the virtualization entitlement)
+make build          # host binaries (+ ad-hoc codesign of sparrowed-daemon with the virtualization entitlement)
 make agent          # guest agent (static musl)
 make third-party    # dockerd, containerd, runc, busybox, docker CLI, buildx, compose, gvproxy from source, with fixes
 make guest          # guest image: kernel Image, initramfs, root.erofs (needs a Linux container runtime)

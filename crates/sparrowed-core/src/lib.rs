@@ -23,4 +23,4 @@ pub const VERSION: &str = match option_env!("SPARROWED_VERSION") {
 pub const DOCKER_CONTEXT: &str = "sparrowed";
 
 /// launchd label of the daemon's LaunchAgent.
-pub const LAUNCHD_LABEL: &str = "dev.sparrowed.sparrowedd";
+pub const LAUNCHD_LABEL: &str = "com.sparrowed.daemon";

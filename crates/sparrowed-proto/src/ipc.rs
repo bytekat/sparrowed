@@ -1,5 +1,5 @@
-//! CLI / menu-bar app <-> `sparrowedd` API: HTTP/1.1 + JSON over
-//! `~/.sparrowed/run/sparrowedd.sock`, versioned under `/v1`.
+//! CLI / menu-bar app <-> `sparrowed-daemon` API: HTTP/1.1 + JSON over
+//! `~/.sparrowed/run/daemon.sock`, versioned under `/v1`.
 
 use serde::{Deserialize, Serialize};
 

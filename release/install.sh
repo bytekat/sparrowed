@@ -4,7 +4,7 @@
 #   curl -fsSL https://<downloads>/install.sh | sh
 #
 # Installs into ~/.sparrowed and ~/Applications/Sparrowed.app (no sudo),
-# ad-hoc signs sparrowedd with the virtualization entitlement, runs
+# ad-hoc signs sparrowed-daemon with the virtualization entitlement, runs
 # `sparrowed setup`, then downloads the guest image through sparrowed's own
 # signed-update path.
 #
@@ -61,17 +61,17 @@ main() {
 
 	/usr/bin/tar -xf "$tmp/sparrowed.tar.xz" -C "$tmp" || die "could not unpack the archive"
 	src="$tmp/sparrowed-$VERSION"
-	[ -x "$src/bin/sparrowedd" ] || die "archive layout unexpected"
+	[ -x "$src/bin/sparrowed-daemon" ] || die "archive layout unexpected"
 
 	# Stop a running daemon (upgrade): wait for the process itself; stopping
 	# the VM can take up to ~60 s if containers are slow to stop.
-	if [ -S "$HOME_DIR/run/sparrowedd.sock" ]; then
-		pid=$(cat "$HOME_DIR/run/sparrowedd.pid" 2>/dev/null || true)
-		curl -s --unix-socket "$HOME_DIR/run/sparrowedd.sock" -X POST http://localhost/v1/shutdown >/dev/null 2>&1 || true
+	if [ -S "$HOME_DIR/run/daemon.sock" ]; then
+		pid=$(cat "$HOME_DIR/run/daemon.pid" 2>/dev/null || true)
+		curl -s --unix-socket "$HOME_DIR/run/daemon.sock" -X POST http://localhost/v1/shutdown >/dev/null 2>&1 || true
 		if [ -n "$pid" ]; then
 			i=0
 			while kill -0 "$pid" 2>/dev/null && [ $i -lt 300 ]; do sleep 0.25; i=$((i + 1)); done
-			! kill -0 "$pid" 2>/dev/null || die "the running sparrowedd (pid $pid) did not stop; stop it and run the installer again"
+			! kill -0 "$pid" 2>/dev/null || die "the running sparrowed-daemon (pid $pid) did not stop; stop it and run the installer again"
 		fi
 	fi
 
@@ -82,8 +82,8 @@ main() {
 		install -m 0755 "$f" "$HOME_DIR/bin/.$n.new"
 		mv -f "$HOME_DIR/bin/.$n.new" "$HOME_DIR/bin/$n"
 	done
-	codesign -s - --force --entitlements "$src/entitlements/sparrowedd.entitlements" "$HOME_DIR/bin/sparrowedd" 2>/dev/null ||
-		die "could not sign sparrowedd with the virtualization entitlement"
+	codesign -s - --force --entitlements "$src/entitlements/sparrowed-daemon.entitlements" "$HOME_DIR/bin/sparrowed-daemon" 2>/dev/null ||
+		die "could not sign sparrowed-daemon with the virtualization entitlement"
 	say "✓ installed binaries into $HOME_DIR/bin"
 
 	if [ -d "$src/Sparrowed.app" ]; then

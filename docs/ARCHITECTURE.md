@@ -29,7 +29,7 @@ Nov 5, 2026 · @Bytekat
 
 ## System architecture
 
-Sparrowed has three layers: the menu-bar app and CLI, one daemon on the Mac (`sparrowedd`) that owns everything, and a small Linux VM running the Docker Engine.
+Sparrowed has three layers: the menu-bar app and CLI, one daemon on the Mac (`sparrowed-daemon`) that owns everything, and a small Linux VM running the Docker Engine.
 
 &#91;embedded content: Sparrowed architecture · host daemon, gvproxy, Linux VM\]
 
@@ -38,9 +38,9 @@ Everything left of the VM runs as your user. The only paths into the VM are vsoc
 **What happens on `docker compose up`**
 
 1. The `docker` CLI connects to `~/.sparrowed/run/docker.sock` through the `sparrowed` context.
-2. If the VM is stopped, `sparrowedd` boots it (target: 3 seconds or less) and holds the connection until Docker is ready.
+2. If the VM is stopped, `sparrowed-daemon` boots it (target: 3 seconds or less) and holds the connection until Docker is ready.
 3. API traffic flows over vsock port 6001 to `sparrowed-agent`, which bridges it to `dockerd`.
-4. Containers start. The agent reports published ports, and `sparrowedd` exposes them on `127.0.0.1` through gvproxy.
+4. Containers start. The agent reports published ports, and `sparrowed-daemon` exposes them on `127.0.0.1` through gvproxy.
 5. Bind mounts such as `-v $(pwd):/app` resolve to the same path inside the VM through virtiofs.
 
 ## Guest OS
@@ -96,13 +96,13 @@ Target: 3 seconds or less from power-on to Docker ready on an M1 Mac; measure in
 
 ## Host side
 
-One user-level daemon, **`sparrowedd`**, owns the VM. The CLI and the menu-bar app are thin clients of it. Nothing on the host runs as root.
+One user-level daemon, **`sparrowed-daemon`**, owns the VM. The CLI and the menu-bar app are thin clients of it. Nothing on the host runs as root.
 
 | Component | Built with | Role |
 | --- | --- | --- |
-| `sparrowedd` | Rust (tokio) | VM lifecycle through Apple's Virtualization framework ([`objc2-virtualization`](https://docs.rs/crate/objc2-virtualization/latest)), Docker socket proxy, port-forward control, sleep/wake handling, updater, IPC API. Runs as a launchd LaunchAgent. |
+| `sparrowed-daemon` | Rust (tokio) | VM lifecycle through Apple's Virtualization framework ([`objc2-virtualization`](https://docs.rs/crate/objc2-virtualization/latest)), Docker socket proxy, port-forward control, sleep/wake handling, updater, IPC API. Runs as a launchd LaunchAgent. |
 | `sparrowed` CLI | Rust (clap) | `setup`, `start`, `stop`, `status`, `logs`, `config`, `update`, `rollback`, `reset`, `doctor`, `uninstall` |
-| Sparrowed.app | Tauri 2 (Rust + small web UI) | Menu-bar icon: engine state, start/stop, containers grouped by Compose project, CPU/RAM/disk use, update notices. Talks only to `sparrowedd` over IPC: `/v1/status` and `/v1/containers`. The daemon answers the latter without counting it as Docker activity and without booting a stopped VM, so the app never keeps the VM awake. |
+| Sparrowed.app | Tauri 2 (Rust + small web UI) | Menu-bar icon: engine state, start/stop, containers grouped by Compose project, CPU/RAM/disk use, update notices. Talks only to `sparrowed-daemon` over IPC: `/v1/status` and `/v1/containers`. The daemon answers the latter without counting it as Docker activity and without booting a stopped VM, so the app never keeps the VM awake. |
 | `gvproxy` | Go, from [gvisor-tap-vsock](https://github.com/containers/gvisor-tap-vsock) (Apache-2.0); built from its release tag by `make third-party` | User-mode network stack, DNS, port forwarding |
 | Bundled client tools | `docker` CLI (in module mode, so its libraries are visible to scanners), `compose` and `buildx` plugins built from their release tags (`make third-party`); `docker-credential-osxkeychain` as the upstream binary | `docker` CLI, `compose` and `buildx` plugins, `docker-credential-osxkeychain` |
 
@@ -117,7 +117,7 @@ One user-level daemon, **`sparrowedd`**, owns the VM. The CLI and the menu-bar a
 
 All VZ objects are created and used on one serial dispatch queue owned by a dedicated thread; the tokio side talks to it over channels.
 
-**Signing.** `sparrowedd` needs the `com.apple.security.virtualization` entitlement. The installer ad-hoc signs it (`codesign -s - --entitlements sparrowedd.entitlements`). Notarization comes later, once there's an Apple Developer account.
+**Signing.** `sparrowed-daemon` needs the `com.apple.security.virtualization` entitlement. The installer ad-hoc signs it (`codesign -s - --entitlements sparrowed-daemon.entitlements`). Notarization comes later, once there's an Apple Developer account.
 
 **Host ↔ guest channels (vsock)**
 
@@ -126,9 +126,9 @@ All VZ objects are created and used on one serial dispatch queue owned by a dedi
 | 6000 | Control: JSON-lines RPC for `hello` (versions), `ready`, `set_time`, `stats`, `port_event`, `fstrim`, `shutdown` |
 | 6001 | Docker API stream; the agent bridges it to `/var/run/docker.sock` |
 
-**Docker socket and context.** `sparrowedd` listens on `~/.sparrowed/run/docker.sock` (mode 0600, inside a 0700 directory). `sparrowed setup` creates a Docker context named `sparrowed` and asks whether to make it the current one. A `/var/run/docker.sock` symlink for tools that hardcode that path is opt-in, through `sparrowed setup --system-socket` (one-time `sudo`).
+**Docker socket and context.** `sparrowed-daemon` listens on `~/.sparrowed/run/docker.sock` (mode 0600, inside a 0700 directory). `sparrowed setup` creates a Docker context named `sparrowed` and asks whether to make it the current one. A `/var/run/docker.sock` symlink for tools that hardcode that path is opt-in, through `sparrowed setup --system-socket` (one-time `sudo`).
 
-**IPC (CLI and app ↔ `sparrowedd`).** HTTP/1.1 with JSON over `~/.sparrowed/run/sparrowedd.sock`, versioned under `/v1`:
+**IPC (CLI and app ↔ `sparrowed-daemon`).** HTTP/1.1 with JSON over `~/.sparrowed/run/daemon.sock`, versioned under `/v1`:
 
 - `GET /v1/status`
 - `POST /v1/start` · `POST /v1/stop` · `POST /v1/restart`
@@ -144,13 +144,13 @@ All VZ objects are created and used on one serial dispatch queue owned by a dedi
 ~/.sparrowed/
   config.toml          user settings (every key optional)
   bin/                 docker, docker-credential-osxkeychain, gvproxy
-  run/                 docker.sock, sparrowedd.sock, gvproxy sockets
+  run/                 docker.sock, daemon.sock, gvproxy sockets
   images/<version>/    kernel Image, initramfs, root.erofs (+ manifest copy)
   images/current  ->   active slot;  images/previous -> rollback slot
   vm/data.img          persistent Docker data disk
-  logs/                sparrowedd.log, console.log (rotated)
+  logs/                daemon.log, console.log (rotated)
 ~/.docker/cli-plugins/ docker-compose, docker-buildx (symlinks into ~/.sparrowed/bin)
-~/Library/LaunchAgents/dev.sparrowed.sparrowedd.plist
+~/Library/LaunchAgents/com.sparrowed.daemon.plist
 ```
 
 ## Networking, files and x86 images
@@ -165,8 +165,8 @@ Networking runs in user mode through gvproxy, published ports are bound to `loca
 
 **Publishing ports to `localhost`**
 
-1. The agent subscribes to Docker events. When a container with published ports starts, it sends `{proto, port}` to `sparrowedd`.
-2. `sparrowedd` calls gvproxy's forwarder API to expose `127.0.0.1:<port>` and `[::1]:<port>` (macOS resolves `localhost` to `::1` first) → `192.168.127.2:<port>`, and unexposes them when the container stops.
+1. The agent subscribes to Docker events. When a container with published ports starts, it sends `{proto, port}` to `sparrowed-daemon`.
+2. `sparrowed-daemon` calls gvproxy's forwarder API to expose `127.0.0.1:<port>` and `[::1]:<port>` (macOS resolves `localhost` to `::1` first) → `192.168.127.2:<port>`, and unexposes them when the container stops.
 3. If a port is already taken on the Mac, `sparrowed status` and the menu-bar app name the container and the port.
 
 Ports bind to **127.0.0.1 even when `compose.yaml` asks for 0.0.0.0**. Ports a container publishes on `127.0.0.1`, `::1`, `::` or another specific address only get Docker DNAT rules for local traffic, so the agent splices `192.168.127.2:<port>` to the container's own address. Hardening idioms like `127.0.0.1:5432:5432` therefore work too. If incremental port events may have been lost, the agent sends a full snapshot after each `hello` and whenever its event queue lags, and the daemon reconciles against it. Exposing them to the LAN is opt-in (`network.expose_to_lan = true`). TCP is required for v1; UDP ships if gvproxy's forwarder supports it cleanly (verify in M3).
@@ -183,7 +183,7 @@ Ports bind to **127.0.0.1 even when `compose.yaml` asks for 0.0.0.0**. Ports a c
 - If Rosetta isn't installed, `sparrowed setup` offers to run `softwareupdate --install-rosetta`. v1 bundles no QEMU fallback.
 - The default platform stays `linux/arm64`. The CLI and menu-bar app warn when an amd64-only image is pulled, since it runs slower.
 
-**Clock sync.** On wake (IOKit sleep/wake notifications) and every 60 seconds, `sparrowedd` sends the host's UTC time over the control channel. The agent steps the guest clock when drift exceeds 1 second. No NTP runs in the guest.
+**Clock sync.** On wake (IOKit sleep/wake notifications) and every 60 seconds, `sparrowed-daemon` sends the host's UTC time over the control channel. The agent steps the guest clock when drift exceeds 1 second. No NTP runs in the guest.
 
 ## Optimized defaults
 
@@ -203,15 +203,15 @@ Sparrowed sizes itself on first run, starts the VM only when Docker is used, and
 | Rosetta | On | — | amd64 images work without setup |
 | `network.expose_to_lan` | `false` (bind to 127.0.0.1) | — | Safe default |
 | `update.auto` | Check every 24 h; download guest patches automatically; apply on next VM start | — | Patched without interrupting work |
-| `sparrowedd` at login | On (launchd), almost no idle cost; the VM stays off until used | — | `docker` works right after login |
+| `sparrowed-daemon` at login | On (launchd), almost no idle cost; the VM stays off until used | — | `docker` works right after login |
 
 **Targets to measure on the reference Mac (M1, 8 GB)**
 
-- `sparrowedd` + `gvproxy` together use less than 60 MB of memory when idle.
+- `sparrowed-daemon` + `gvproxy` together use less than 60 MB of memory when idle.
 - A stopped VM holds no VM memory.
 - Cold start to Docker ready takes 3 seconds or less; `docker run --rm hello-world` with the image cached finishes in under 5 seconds from a stopped VM.
 
-**v1.1, dynamic memory:** the agent reports `MemAvailable` every few seconds, and `sparrowedd` drives the balloon device. It returns memory to macOS when the guest is idle and gives it back under load, never shrinking below the guest's working set plus a margin.
+**v1.1, dynamic memory:** the agent reports `MemAvailable` every few seconds, and `sparrowed-daemon` drives the balloon device. It returns memory to macOS when the guest is idle and gives it back under load, never shrinking below the guest's working set plus a margin.
 
 ## Security model
 
@@ -294,7 +294,7 @@ sha256 = "…"
 2. The lockfile is bumped. CI rebuilds the guest image and host binaries, regenerates the SBOM and rescans.
 3. The Mac E2E suite runs (see the build and test plan).
 4. A maintainer approves the protected `release` environment. CI signs and uploads the release.
-5. Users' `sparrowedd` downloads the new guest image in the background and applies it on the next VM start. For Critical fixes, the CLI and menu-bar app show "Restart engine to apply security update".
+5. Users' `sparrowed-daemon` downloads the new guest image in the background and applies it on the next VM start. For Critical fixes, the CLI and menu-bar app show "Restart engine to apply security update".
 
 **Triage notes.** "Not affected" and "fixed by our patch" decisions live in `security/triage.toml` (component, CVE, reason, reviewer, expiry, and optionally the exact version and type), so scanners stay quiet without hiding anything else. The kernel produces many CVEs: rebuild on every Alpine `linux-lts` update and triage by reachability, since the VM exposes only virtio devices.
 
@@ -307,7 +307,7 @@ Updates are static, signed manifests and artifacts in a **Cloudflare R2** bucket
 ```
 channels/stable/manifest.json      + manifest.json.minisig
 channels/beta/manifest.json        + manifest.json.minisig
-app/<ver>/sparrowed-<ver>-darwin-arm64.tar.xz       (CLI, sparrowedd, Sparrowed.app, gvproxy, docker tools;
+app/<ver>/sparrowed-<ver>-darwin-arm64.tar.xz       (CLI, sparrowed-daemon, Sparrowed.app, gvproxy, docker tools;
                                                      xz, not zstd: macOS /usr/bin/tar can't read zstd)
 guest/<ver>/Image.zst  initramfs.zst  root.erofs.zst  sbom.spdx.json
 install.sh                         + install.sh.minisig
@@ -332,11 +332,11 @@ install.sh                         + install.sh.minisig
 
 **What the client does**
 
-1. Once a day (plus random jitter) and at launch, `sparrowedd` fetches the manifest and its signature for the configured channel.
-2. It rejects the manifest unless the signature verifies against a public key compiled into `sparrowedd`, `expires_at` is in the future, and every version is newer than the installed one.
+1. Once a day (plus random jitter) and at launch, `sparrowed-daemon` fetches the manifest and its signature for the configured channel.
+2. It rejects the manifest unless the signature verifies against a public key compiled into `sparrowed-daemon`, `expires_at` is in the future, and every version is newer than the installed one.
 3. It downloads artifacts into `~/.sparrowed/staging/`, checks each sha256, and falls back to the mirror on failure (mirror URL = `<mirror><guest-|app-><version>/<file>`, the GitHub Releases layout). A version that once failed to boot is never staged again.
-4. **Guest update:** unpack into a new `images/<ver>/` slot. On the next VM start, `current` points at the new slot and `previous` at the old one. If Docker isn't ready within 30 seconds, `sparrowedd` rolls back automatically and reports it. The data disk is never touched.
-5. **App update:** binaries are replaced atomically by rename, re-signed ad-hoc with the entitlement, and `sparrowedd` restarts itself through launchd. The VM lives inside the sparrowedd process, so the swap waits until the engine is stopped (idle stop, sparrowed stop, or the user choosing "Restart to update"). It never interrupts running containers.
+4. **Guest update:** unpack into a new `images/<ver>/` slot. On the next VM start, `current` points at the new slot and `previous` at the old one. If Docker isn't ready within 30 seconds, `sparrowed-daemon` rolls back automatically and reports it. The data disk is never touched.
+5. **App update:** binaries are replaced atomically by rename, re-signed ad-hoc with the entitlement, and `sparrowed-daemon` restarts itself through launchd. The VM lives inside the sparrowed-daemon process, so the swap waits until the engine is stopped (idle stop, sparrowed stop, or the user choosing "Restart to update"). It never interrupts running containers.
 6. `sparrowed rollback` switches to the previous guest slot by hand.
 
 **Release flow**
@@ -347,11 +347,11 @@ install.sh                         + install.sh.minisig
 4. The release goes to the **beta** manifest first. After 48 hours with no regressions, the **stable** manifest is re-signed to point at the same artifacts.
 5. A weekly scheduled job re-signs both manifests to push `expires_at` forward 14 days, so a stale or frozen mirror can't silently hold users back.
 
-**Signing keys.** Ed25519 (minisign). The private key lives only in the `release` environment secret, which requires a reviewer. The public key is compiled into `sparrowedd` and `install.sh`. To rotate, ship the next public key one release before switching to it.
+**Signing keys.** Ed25519 (minisign). The private key lives only in the `release` environment secret, which requires a reviewer. The public key is compiled into `sparrowed-daemon` and `install.sh`. To rotate, ship the next public key one release before switching to it.
 
 **Installing without notarization**
 
-- **Primary:** `curl -fsSL https://<domain>/install.sh | sh`. The script itself is signed (`install.sh.minisig`) and pins the sha256 of the app archive. A fresh Mac has no Ed25519 verifier, so the archive's minisign signature is checked only when `minisign` is installed; everything after installation goes through the compiled-in key. After those checks it installs into `~/.sparrowed` and `~/Applications/Sparrowed.app`, ad-hoc signs `sparrowedd` with the entitlement, registers the LaunchAgent and runs `sparrowed setup`.
+- **Primary:** `curl -fsSL https://<domain>/install.sh | sh`. The script itself is signed (`install.sh.minisig`) and pins the sha256 of the app archive. A fresh Mac has no Ed25519 verifier, so the archive's minisign signature is checked only when `minisign` is installed; everything after installation goes through the compiled-in key. After those checks it installs into `~/.sparrowed` and `~/Applications/Sparrowed.app`, ad-hoc signs `sparrowed-daemon` with the entitlement, registers the LaunchAgent and runs `sparrowed setup`.
 - **Homebrew:** [official casks must now pass Gatekeeper checks](https://github.com/orgs/Homebrew/discussions/7050), so an unsigned app can't be an official cask. Use a project tap with a **formula that builds from source** instead, and move to an official cask after notarization.
 - **Uninstall:** `sparrowed uninstall` removes everything, and asks before deleting the Docker data disk.
 
@@ -366,7 +366,7 @@ Claude Code builds Sparrowed on the reference Mac in seven milestones. Each ends
 | Milestone | Scope | Exit gate (evidence in `docs/EVIDENCE.md`) |
 | --- | --- | --- |
 | **M0** Skeleton and guest image | Cargo workspace and crate stubs, `components.lock.toml`, Makefile targets, entitlements, CI workflow skeletons, guest image build (`make guest`) with the kernel feature check | `make lint test` green; `make guest` produces `Image`, `initramfs`, `root.erofs`; the kernel check passes and rejects a config with an option removed; download size measured (< 80 MB) |
-| **M1** Boot | `sparrowed-vm` (objc2-virtualization, one serial dispatch queue), `sparrowedd` boots the VM, console log, agent on vsock answers `hello` and reports `ready` | Agent `ready` over vsock with Docker answering `/_ping`; cold-start time measured (target ≤ 3 s); clean shutdown |
+| **M1** Boot | `sparrowed-vm` (objc2-virtualization, one serial dispatch queue), `sparrowed-daemon` boots the VM, console log, agent on vsock answers `hello` and reports `ready` | Agent `ready` over vsock with Docker answering `/_ping`; cold-start time measured (target ≤ 3 s); clean shutdown |
 | **M2** Docker engine | Data disk, Docker socket proxy over vsock 6001, IPC API, CLI (`start`, `stop`, `status`, `logs`, `config`), `sparrowed` Docker context, on-demand start, seccomp check, sparrowed builds its own guest image | `docker run --rm hello-world` through the context; `hello-world` from a stopped VM measured; seccomp active; `make guest CONTAINER_CONTEXT=sparrowed` works |
 | **M3** Networking | gvproxy, DHCP/DNS, `host.docker.internal`, published ports on 127.0.0.1 through the forwarder API, port conflicts, UDP check | Compose sample (web + Postgres + Redis) answers on `localhost:8080`; `lsof` shows 127.0.0.1 only; UDP result recorded |
 | **M4** Files, Rosetta and lifecycle | virtiofs shares at the same paths, Rosetta, idle stop, clock sync and sleep/wake, zram, auto-sizing, TRIM check, memory targets | Bind mount works both ways; `uname -m` prints `x86_64` for amd64; idle stop and on-demand restart; idle memory < 60 MB; stopped VM holds no memory |
@@ -390,7 +390,7 @@ sparrowed/
     sparrowed-proto/              host↔guest and CLI↔daemon messages (serde)
     sparrowed-vm/                 Virtualization framework wrapper (macOS only)
     sparrowed-update/             manifest verification, downloads, A/B slots
-    sparrowedd/                   daemon
+    sparrowed-daemon/             daemon
     sparrowed-cli/                `sparrowed` binary
     sparrowed-agent/              guest agent (aarch64-unknown-linux-musl)
   app/                        Tauri 2 menu-bar app
@@ -401,7 +401,7 @@ sparrowed/
     rootfs/                   OpenRC services, daemon.json, sysctl, overlay files
   release/                    manifest generator, signing, R2 upload, SBOM and scan
   third_party/                source builds of upstream components (build-linux.sh, build-darwin.sh, patches/)
-  entitlements/sparrowedd.entitlements
+  entitlements/sparrowed-daemon.entitlements
   security/triage.toml
   tests/e2e/                  Mac-only end-to-end tests
   .github/workflows/          ci.yml, guest.yml, scan.yml (daily), release.yml, resign.yml (weekly)
@@ -434,7 +434,7 @@ End-to-end tests can't run on GitHub-hosted runners: [arm64 macOS runners don't 
 - [x] Guest upgrade from slot A to B succeeds against a local manifest server signed with the test key.
 - [x] The updater rejects a bad sha256, a bad signature, an expired manifest and a downgrade (plus an oversized artifact and an untrusted key).
 - [x] A deliberately broken guest image triggers automatic rollback to the previous slot.
-- [x] Idle memory: `sparrowedd` + `gvproxy` under 60 MB (19–30 MB); a stopped VM holds no memory.
+- [x] Idle memory: `sparrowed-daemon` + `gvproxy` under 60 MB (19–30 MB); a stopped VM holds no memory.
 - [x] `sparrowed reset` and `sparrowed uninstall` leave nothing behind except what the user chose to keep.
 
 ## Open decisions and risks
@@ -445,14 +445,14 @@ Each risk below has a fallback, and none blocks starting M0. Claude Code should 
 | --- | --- | --- | --- |
 | `linux-virt` kernel config | Missing an option (vsock, erofs, nftables, binfmt) | Build the same LTS source with Alpine's config plus a fragment | **Settled M0:** `linux-virt` 6.18.60 has all 57 required options. virtio-blk, virtio-net, vsock, erofs, ext4, overlay and virtiofs are modules (`=m`), so the initramfs loads them; virtio-pci and virtio-console are built in. No custom kernel needed. |
 | Guest download size | Over the 80 MB target | Trim modules, zstd EROFS | **Measured M0:** 66.5 MiB total (Image.zst 8.2 MiB, initramfs 1.1 MiB, root.erofs.zst 57.1 MiB). The Docker Engine binaries dominate. |
-| gvproxy in-VM API | gvproxy serves its forwarder API inside the VM at `192.168.127.1:80`, so any container could open ports on the Mac | Always start gvproxy with `-api-token-file` (random 0600 token never given to the guest) and use `-services` (no `/connect`) for the host API | **Done M3:** sparrowedd writes a fresh 64-hex-char token (0600) per boot and passes `-services`, `-ssh-port=-1`. |
+| gvproxy in-VM API | gvproxy serves its forwarder API inside the VM at `192.168.127.1:80`, so any container could open ports on the Mac | Always start gvproxy with `-api-token-file` (random 0600 token never given to the guest) and use `-services` (no `/connect`) for the host API | **Done M3:** sparrowed-daemon writes a fresh 64-hex-char token (0600) per boot and passes `-services`, `-ssh-port=-1`. |
 | `objc2-virtualization` maturity (0.3.x) | Gaps in the bindings for newer VZ APIs | A small Swift shim exposed over a C ABI | **Settled M1:** 0.3.2 covers everything used (Linux boot loader, virtio blk/net/fs/vsock/balloon/entropy/console, Rosetta share, delegates via `define_class!`); no shim needed. |
 | Cold-start time | Over the 3 s target | Custom kernel, trimmed OpenRC | **Measured M1:** 0.86–1.03 s power-on to Docker `/_ping` on the M1 (VZ start ≈ 0.15 s, kernel + initramfs ≈ 0.35 s, OpenRC → dockerd ready ≈ 0.5 s). First boot after install: 3.0 s (formats the data disk). |
 | TRIM/discard through VZ disks | The data disk never shrinks after `docker prune` | `sparrowed disk compact` (offline copy into a new sparse file) | **Settled M4:** discard works. After deleting 1 GiB, `fstrim` shrank `data.img` from 1707 to 666 MiB allocated. The agent trims at every shutdown and the daemon trims hourly; no compact command needed. |
-| Idle memory | `sparrowedd` + `gvproxy` over 60 MB | — | **Measured M4:** 28.2 MB with the engine running and idle (release build); 12.8 MB with the engine stopped (gvproxy runs only while the VM runs). A stopped VM leaves no VZ process. |
+| Idle memory | `sparrowed-daemon` + `gvproxy` over 60 MB | — | **Measured M4:** 28.2 MB with the engine running and idle (release build); 12.8 MB with the engine stopped (gvproxy runs only while the VM runs). A stopped VM leaves no VZ process. |
 | Image store | The classic overlay2 store keeps one platform per tag, so pulling an amd64 variant replaces the arm64 one | — | **Decided M4:** use Docker 29's containerd image store (`features.containerd-snapshotter`); amd64 and arm64 variants coexist. |
 | virtiofs attribute cache | Host edits can look stale inside containers | — | **Measured M4:** in-place rewrites become visible within about 1 s (FUSE attribute timeout set by VZ); rename-based saves are immediate. Documented. |
-| gvproxy DNS on corporate VPNs | Split-DNS names don't resolve in containers | Forward DNS to the macOS resolver through `sparrowedd` | **M3, partly verified:** external names, `host.docker.internal` (built into gvproxy's protected `docker.internal.` zone) and DHCP search domains work. No VPN is available on the test Mac, so split DNS is **unverified**. gvproxy answers A/CNAME through Go's resolver and forwards other types to the nameservers in `/etc/resolv.conf`. Test on a VPN before v1.0 and keep the fallback ready. |
+| gvproxy DNS on corporate VPNs | Split-DNS names don't resolve in containers | Forward DNS to the macOS resolver through `sparrowed-daemon` | **M3, partly verified:** external names, `host.docker.internal` (built into gvproxy's protected `docker.internal.` zone) and DHCP search domains work. No VPN is available on the test Mac, so split DNS is **unverified**. gvproxy answers A/CNAME through Go's resolver and forwards other types to the nameservers in `/etc/resolv.conf`. Test on a VPN before v1.0 and keep the fallback ready. |
 | UDP port forwarding | Not supported cleanly by gvproxy's forwarder | Document as TCP-only in v1 | **Settled M3:** supported. `-p 5300:5300/udp` listens on 127.0.0.1:5300 and datagrams reach the container. |
 | Seccomp in Docker static builds | Default profile not active | Use Alpine's `docker` package for the engine | **Settled M2:** active. `docker info` shows `name=seccomp,profile=builtin`; containers run with `Seccomp: 2`; the static runc links libseccomp (2.6.0 in the upstream build; Alpine's 2.6.1 in our source build since 6 Nov 2026). |
 | `hello-world` from a stopped VM | Over 5 s | — | **Measured M2:** 1.15–1.37 s with the image cached (on-demand boot included). |
@@ -460,7 +460,7 @@ Each risk below has a fallback, and none blocks starting M0. Claude Code should 
 | Custom domain for R2 | Small yearly cost | GitHub Releases as the primary channel | **M5, confirmed 6 Nov 2026:** no domain yet, so the default `update.url` is GitHub Releases (`…/releases/latest/download`, where the manifest asset is named `manifest-<channel>.json` because asset names cannot contain `/`). Switch `DEFAULT_UPDATE_URL` to the R2 domain once it exists; the `channels/<channel>/manifest.json` layout is supported for it. |
 | Download client | A TLS stack and HTTP client in the daemon | — | **Decided M5:** shell out to `/usr/bin/curl` (`--proto =https`, system trust store); every artifact is checked against its sha256 anyway. `.zst` artifacts are decoded with the pure-Rust `ruzstd`. |
 | Kernel CVE volume | Noisy scans, alert fatigue | Track `linux-lts` bumps plus reachability triage | Ongoing |
-| Name and license | "Sparrowed" may clash; license unconfirmed | Rename before v1.0; Apache-2.0 suggested | **Confirmed 6 Nov 2026:** renamed from Berth to Sparrowed; Apache-2.0 `LICENSE` added. The daemon's binary name (`sparrowedd`) is still under discussion. No trademark search done. |
+| Name and license | "Sparrowed" may clash; license unconfirmed | Rename before v1.0; Apache-2.0 suggested | **Confirmed 6 Nov 2026:** renamed from Berth to Sparrowed; Apache-2.0 `LICENSE` added. The daemon's binary name (`sparrowed-daemon`) is still under discussion. No trademark search done. |
 | Release signing key | — | — | **Open:** `RELEASE_KEYS` is empty, so the client rejects every manifest until the key is generated in the GitHub `release` environment. |
 | Upstream Go CVEs in bundled binaries | The scan gate blocks a release | Bump versions or triage by reachability | **Settled 6 Nov 2026:** the M6 scan found 33 Critical/High findings, all in Go modules inside Docker, containerd, runc, gvproxy, compose and buildx, whose newest releases still shipped them. These components (and the docker CLI and busybox) are now built from source with the vulnerable modules raised and three patches (`third_party/README.md`). The gate now fails on any untriaged finding, of any severity. Result: zero untriaged findings, see `docs/EVIDENCE.md`. |
 

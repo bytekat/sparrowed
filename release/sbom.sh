@@ -5,7 +5,7 @@
 #   build/sbom/extras.spdx.json      shipped packages outside the root image's apk database: the kernel
 #                                    (linux-virt), the initramfs busybox-static, and the static C
 #                                    libraries linked into dockerd, runc and busybox (musl, libseccomp, ...)
-#   build/sbom/rust.spdx.json        Rust crates built into sparrowedd / sparrowed (macOS) and the agent (Linux musl)
+#   build/sbom/rust.spdx.json        Rust crates built into sparrowed-daemon / sparrowed (macOS) and the agent (Linux musl)
 #   build/sbom/app.spdx.json         Rust crates built into the menu-bar app (macOS)
 # Needs `make guest KEEP_ROOTFS=1` and `make host-tools` first.
 set -eu

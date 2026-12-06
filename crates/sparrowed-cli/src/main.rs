@@ -1,4 +1,4 @@
-//! `sparrowed`: command-line client of `sparrowedd`.
+//! `sparrowed`: command-line client of `sparrowed-daemon`.
 
 /// `println!` that ignores a closed stdout (`sparrowed status | head`)
 /// instead of panicking with "failed printing to stdout: Broken pipe".
@@ -145,7 +145,7 @@ async fn run(cli: Cli) -> Result<()> {
             let c = match Client::connect(&paths).await {
                 Ok(c) => c,
                 Err(_) if !json => {
-                    println!("sparrowedd is not running (start it with `sparrowed start`).");
+                    println!("sparrowed-daemon is not running (start it with `sparrowed start`).");
                     return Ok(());
                 }
                 Err(e) => return Err(e),
@@ -299,7 +299,7 @@ fn print_status(s: &Status) {
     };
     println!("Engine:      {state}");
     println!(
-        "Versions:    sparrowedd {} · guest {} · Docker {}",
+        "Versions:    sparrowed-daemon {} · guest {} · Docker {}",
         s.daemon_version,
         s.guest_version.as_deref().unwrap_or("-"),
         s.docker_version.as_deref().unwrap_or("-")
