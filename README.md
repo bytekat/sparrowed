@@ -15,6 +15,26 @@ keep using the normal `docker` and `docker compose` commands.
   `aarch64-unknown-linux-musl` target, `zig` + `cargo-zigbuild`, `minisign`,
   `syft`, `grype`, `cargo-deny`, `cargo-audit` (all from Homebrew)
 
+## Installing
+
+From the first stable release (v0.1.0):
+
+```sh
+curl --proto '=https' --tlsv1.2 -fsSL https://downloads.sparrowed.com/install.sh | sh
+```
+
+It installs into `~/.sparrowed` and `~/Applications/Sparrowed.app` without
+`sudo`, checks the archive's sha256 (and its minisign signature when `minisign`
+is installed), sets up the `sparrowed` Docker context and downloads the guest
+image. The `--proto '=https'` flag makes curl refuse any plain-http hop.
+
+**Not notarized.** Sparrowed has no Apple Developer ID, so macOS cannot vouch
+for it. Files downloaded with curl are not quarantined, so the installer route
+just works. If you download the app archive in a browser instead, macOS blocks
+it as from an unidentified developer; remove the quarantine flag after
+checking the archive's sha256 against the release notes:
+`xattr -dr com.apple.quarantine ~/Applications/Sparrowed.app`.
+
 ## Using it
 
 ```sh
@@ -42,6 +62,14 @@ sparrowed uninstall                 # asks before deleting the data disk
 - File-change events do not cross into containers: use polling for hot reload
   (`CHOKIDAR_USEPOLLING=true`, `WATCHPACK_POLLING=true`).
 
+## Known limitations
+
+- Apple silicon and macOS 14 or later only.
+- Corporate VPNs with split DNS are untested: names that resolve only through
+  the VPN may not resolve inside containers.
+- File-change events do not reach containers (see above).
+- Not notarized (see Installing).
+
 ## Building
 
 ```sh
@@ -62,7 +90,7 @@ see `third_party/README.md`. The source builds need a few GB of free disk.
 
 ## License
 
-Apache-2.0 (see `LICENSE`; to be confirmed, see `docs/DECISIONS.md`).
+Apache-2.0 (see `LICENSE`).
 
 ## Data disk recovery
 

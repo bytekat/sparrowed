@@ -1,13 +1,18 @@
 //! Public keys trusted for update manifests, compiled into `sparrowed-daemon`.
 //!
-//! The private release key lives only in the protected GitHub `release`
-//! environment (never on a developer machine). To rotate: add the next key
-//! here one release before signing with it, then remove the old one.
+//! The private release key is made by the maintainer on a RAM disk outside
+//! any repository (decision S1), backed up offline with a password, and kept
+//! for CI only in the protected GitHub `release` and `resign` environments.
+//! It never touches a repository. There are two keys: a main key that signs,
+//! and a standby that can take over if the main key is lost or leaks. To
+//! rotate: add the next key here one release before signing with it, then
+//! remove the old one.
 //!
-//! **Before the first release:** the maintainer generates the release key in
-//! the `release` environment (`minisign -G`) and pastes its public key below
-//! and into `release/install.sh`. Until then the list is empty and every
-//! manifest is rejected (fail closed).
+//! **Before the first release:** the maintainer follows
+//! `release/keys/README.md`, adds both public keys below and commits the main
+//! public key as `release/keys/current.pub` (`make-install.sh` reads it into
+//! each `install.sh`). Until then the list is empty and every manifest is
+//! rejected (fail closed).
 
 /// `(key_id, minisign public key in base64)`.
 pub const RELEASE_KEYS: &[(&str, &str)] = &[];

@@ -588,7 +588,7 @@ rust          141 packages      (Cargo.lock)
 scan: FAILED
 ```
 
-The gate works, and it currently **blocks a release**. All the findings are
+The gate works, and it currently **blocks a release** (superseded the same day: the components are now built from source and the scan is green; see below). All the findings are
 Go modules inside upstream binaries: `golang.org/x/net` v0.55–0.59 and
 `go-jose` in Docker/containerd, and the Go 1.27.1 stdlib plus `moby/go-archive`
 in gvproxy/compose/buildx. Fixing them needs newer upstream releases (bump in

@@ -73,9 +73,13 @@ tests/e2e/            Mac-only end-to-end tests
 
 ```
 make build          # all host crates + ad-hoc codesign sparrowed-daemon
+make release        # the same, release profile
 make agent          # cross-compile sparrowed-agent (musl)
 make third-party    # build dockerd, containerd, runc, busybox, docker CLI, buildx, compose, gvproxy from pinned sources + fixes
 make guest          # build kernel Image, initramfs, root.erofs (needs a Linux container runtime)
+make lock-guest     # re-resolve the pinned Alpine packages into components.lock.toml
+make host-tools     # docker CLI, compose, buildx, gvproxy, osxkeychain helper into build/host-tools
+make install-dev    # install the current build into ~/.sparrowed (dev rig)
 make fetch-guest    # download CI-built guest image instead
 make test           # unit tests (cargo test --workspace)
 make lint           # cargo fmt --check, clippy -D warnings, cargo-deny, cargo-audit

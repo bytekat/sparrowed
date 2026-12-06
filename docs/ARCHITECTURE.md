@@ -14,7 +14,7 @@ Nov 5, 2026 · @Bytekat
 2. **Optimized by default:** sized for the Mac it runs on, starts on demand, stops when idle. An 8 GB M1 needs no tuning.
 3. **Secure by default:** no root on the host, nothing exposed to the network, signed updates, continuous patching.
 4. **Docker-compatible:** the unmodified Docker CLI, Compose and Buildx, so existing `compose.yaml` files work.
-5. **Free to run:** a public repo (Apache-2.0 suggested), free CI runners, and Cloudflare R2's free tier for downloads.
+5. **Free to run:** a public repo (Apache-2.0), free CI runners, and Cloudflare R2's free tier for downloads.
 
 **Platform:** Apple silicon (M1 or later) on macOS 14 Sonoma or later. The reference machine is an M1 with 8 GB RAM.
 
@@ -183,7 +183,7 @@ Ports bind to **127.0.0.1 even when `compose.yaml` asks for 0.0.0.0**. Ports a c
 - If Rosetta isn't installed, `sparrowed setup` offers to run `softwareupdate --install-rosetta`. v1 bundles no QEMU fallback.
 - The default platform stays `linux/arm64`. The CLI and menu-bar app warn when an amd64-only image is pulled, since it runs slower.
 
-**Clock sync.** On wake (IOKit sleep/wake notifications) and every 60 seconds, `sparrowed-daemon` sends the host's UTC time over the control channel. The agent steps the guest clock when drift exceeds 1 second. No NTP runs in the guest.
+**Clock sync.** On wake (detected every 5 seconds: the wall clock jumped ahead of the monotonic clock, which stops while the Mac sleeps) and every 60 seconds, `sparrowed-daemon` sends the host's UTC time over the control channel. The agent steps the guest clock when drift exceeds 1 second. No NTP runs in the guest.
 
 ## Optimized defaults
 
@@ -274,9 +274,9 @@ sha256 = "…"
 | Area | Tool | Runs | Blocks a release on |
 | --- | --- | --- | --- |
 | Rust dependencies | `cargo-audit` (RustSec), `cargo-deny` (advisories, licenses, sources) | Every PR and daily | Any advisory without a recorded triage; a disallowed license |
-| Our code | `clippy -D warnings`, `rustfmt`, CodeQL | Every PR | New high-severity findings |
-| Guest image and bundled binaries | `syft` generates the SBOM (SPDX); `grype` scans it, including Go and static binaries. The Rust SBOMs list only crates compiled for the shipped targets | Every build, plus daily on released versions | **Any** finding, of any severity and with or without an upstream fix, that is not recorded in `security/triage.toml` (as not affected, or fixed by one of our patches) |
-| Secrets | GitHub secret scanning with push protection | Always | Any detected secret |
+| Our code | `clippy -D warnings`, `rustfmt`; CodeQL default setup once the repo is public (on a private repo it needs a paid GitHub plan) | Every PR | New high-severity findings |
+| Guest image and bundled binaries | `syft` generates the SBOM (SPDX); `grype` scans it, including Go and static binaries. The Rust SBOMs list only crates compiled for the shipped targets | Every build, plus daily on the current `main` lockfile (`scan.yml`) | **Any** finding, of any severity and with or without an upstream fix, that is not recorded in `security/triage.toml` (as not affected, or fixed by one of our patches) |
+| Secrets | GitHub secret scanning with push protection, once the repo is public (on a private repo it needs a paid GitHub plan) | Always | Any detected secret |
 | Provenance | GitHub artifact attestations (build provenance) | Every release | — |
 | Updates | Renovate: Cargo, plus a regex manager for `components.lock.toml` | Daily | — |
 
@@ -296,7 +296,7 @@ sha256 = "…"
 4. A maintainer approves the protected `release` environment. CI signs and uploads the release.
 5. Users' `sparrowed-daemon` downloads the new guest image in the background and applies it on the next VM start. For Critical fixes, the CLI and menu-bar app show "Restart engine to apply security update".
 
-**Triage notes.** "Not affected" and "fixed by our patch" decisions live in `security/triage.toml` (component, CVE, reason, reviewer, expiry, and optionally the exact version and type), so scanners stay quiet without hiding anything else. The kernel produces many CVEs: rebuild on every Alpine `linux-lts` update and triage by reachability, since the VM exposes only virtio devices.
+**Triage notes.** "Not affected" and "fixed by our patch" decisions live in `security/triage.toml` (component, CVE, reason, reviewer, expiry, and optionally the exact version and type), so scanners stay quiet without hiding anything else. The kernel produces many CVEs: rebuild on every Alpine `linux-virt` update and triage by reachability, since the VM exposes only virtio devices.
 
 ## Update channel and distribution
 
@@ -353,7 +353,7 @@ install.sh                         + install.sh.minisig
 
 **Installing without notarization**
 
-- **Primary:** `curl -fsSL https://<domain>/install.sh | sh`. The script itself is signed (`install.sh.minisig`) and pins the sha256 of the app archive. A fresh Mac has no Ed25519 verifier, so the archive's minisign signature is checked only when `minisign` is installed; everything after installation goes through the compiled-in key. After those checks it installs into `~/.sparrowed` and `~/Applications/Sparrowed.app`, ad-hoc signs `sparrowed-daemon` with the entitlement, registers the LaunchAgent and runs `sparrowed setup`.
+- **Primary:** `curl --proto '=https' --tlsv1.2 -fsSL https://downloads.sparrowed.com/install.sh | sh`. The script itself is signed (`install.sh.minisig`) and pins the sha256 of the app archive. A fresh Mac has no Ed25519 verifier, so the archive's minisign signature is checked only when `minisign` is installed; everything after installation goes through the compiled-in key. After those checks it installs into `~/.sparrowed` and `~/Applications/Sparrowed.app`, ad-hoc signs `sparrowed-daemon` with the entitlement, registers the LaunchAgent and runs `sparrowed setup`.
 - **Homebrew:** [official casks must now pass Gatekeeper checks](https://github.com/orgs/Homebrew/discussions/7050), so an unsigned app can't be an official cask. Use a project tap with a **formula that builds from source** instead, and move to an official cask after notarization.
 - **Uninstall:** `sparrowed uninstall` removes everything, and asks before deleting the Docker data disk.
 
@@ -428,7 +428,7 @@ End-to-end tests can't run on GitHub-hosted runners: [arm64 macOS runners don't 
 **End-to-end checklist (v1.0 gate)**: `make e2e`. Results from the reference M1 are in `docs/EVIDENCE.md`.
 
 - [x] Fresh install, then `docker run --rm hello-world` succeeds in under 60 s, including the first image download. 10 s from a local release server (`fresh-install.sh`).
-- [x] Cold start to Docker ready in 3 s or less (0.97–1.32 s); `hello-world` from a stopped VM in under 5 s (1.2 s).
+- [x] Cold start to Docker ready in 3 s or less (0.97–1.32 s; guest 2026.11.3 under heavy load: mean 1.63 s); `hello-world` from a stopped VM in under 5 s (1.2 s).
 - [x] Sample Compose app (web + Postgres + Redis): `curl localhost:8080` returns 200.
 - [x] Bind mount: Mac edits appear in the container, and container writes appear on the Mac, at the same absolute path. In-place edits show up within about 1 s (FUSE attribute cache).
 - [x] `docker run --platform linux/amd64 alpine uname -m` prints `x86_64`.
@@ -463,7 +463,7 @@ Each risk below has a fallback, and none blocks starting M0. Claude Code should 
 | Ad-hoc signing | Install friction; no official Homebrew cask | `curl` installer plus a source-built tap formula; notarize later | Ongoing |
 | Custom domain for R2 | Small yearly cost | GitHub Releases as the primary channel | **Settled 6 Dec 2026:** `sparrowed.com` registered 7 Nov 2026 (registrar Spaceship, renews 7 Nov; DNS on Cloudflare, DNSSEC on). `DEFAULT_UPDATE_URL` is `https://downloads.sparrowed.com`, an R2 custom domain, with GitHub Releases as the signed mirror. The address names no hosting provider, so R2 can later be replaced by a redirect without touching installs (the daemon's curl follows redirects over HTTPS only). Install: `curl --proto '=https' --tlsv1.2 -fsSL https://downloads.sparrowed.com/install.sh \| sh`. |
 | Download client | A TLS stack and HTTP client in the daemon | — | **Decided M5:** shell out to `/usr/bin/curl` (`--proto =https`, system trust store); every artifact is checked against its sha256 anyway. `.zst` artifacts are decoded with the pure-Rust `ruzstd`. |
-| Kernel CVE volume | Noisy scans, alert fatigue | Track `linux-lts` bumps plus reachability triage | Ongoing |
+| Kernel CVE volume | Noisy scans, alert fatigue | Track `linux-virt` bumps plus reachability triage | **Decided 6 Dec 2026:** Renovate opens a PR for each Alpine `linux-virt` update; Claude prepares the bump (rebuild, e2e, scan) and the maintainer merges. Kernel CVEs are triaged by reachability: the VM exposes only virtio devices and runs the user's own containers. |
 | Name and license | "Sparrowed" may clash; license unconfirmed | Rename before v1.0; Apache-2.0 suggested | **Confirmed 6 Nov 2026:** renamed from Berth to Sparrowed; Apache-2.0 `LICENSE` added. Daemon renamed to `sparrowed-daemon` and identifiers to `com.sparrowed.*` on 6 Dec 2026. No trademark search done. |
 | Release signing key | — | — | **Open:** `RELEASE_KEYS` is empty, so the client rejects every manifest until the key is generated in the GitHub `release` environment. |
 | Upstream Go CVEs in bundled binaries | The scan gate blocks a release | Bump versions or triage by reachability | **Settled 6 Nov 2026:** the M6 scan found 33 Critical/High findings, all in Go modules inside Docker, containerd, runc, gvproxy, compose and buildx, whose newest releases still shipped them. These components (and the docker CLI and busybox) are now built from source with the vulnerable modules raised and three patches (`third_party/README.md`). The gate now fails on any untriaged finding, of any severity. Result: zero untriaged findings, see `docs/EVIDENCE.md`. |

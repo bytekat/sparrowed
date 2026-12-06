@@ -108,7 +108,8 @@ sha256 = "0e43ec22d3fd186b2d69a3c76fd9ac0a1ae4ec4f2c2b2e4ee156e048c8258cb0"
 # Every upstream release below still ships Go dependencies with known
 # vulnerabilities, so sparrowed rebuilds them from the release tag with the
 # official Go toolchain, raising only the vulnerable modules listed in
-# `go_get` (each entry is `module@version`, the first release with the fix)
+# `go_get` (each entry is `module@version`: normally the first release with
+# the fix, or the fixing commit's pseudo-version when no tagged release has it)
 # and applying the patches in third_party/patches/<name>/. Drop an entry once
 # the upstream release already requires that version or newer.
 
