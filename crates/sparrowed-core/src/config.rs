@@ -20,7 +20,7 @@
 //! [update]
 //! auto = true
 //! channel = "stable"
-//! url = "https://downloads.example/channels"
+//! url = "https://downloads.sparrowed.com"
 //! check_interval = "24h"
 //!
 //! [log]
@@ -140,11 +140,12 @@ pub struct UpdateConfig {
     pub check_interval: Duration,
 }
 
-/// Default update base URL. Release infrastructure is not provisioned yet
-/// (see "Custom domain for R2" in the open decisions table); GitHub Releases
-/// is the fallback channel.
-pub const DEFAULT_UPDATE_URL: &str =
-    "https://github.com/bytekat/sparrowed/releases/latest/download";
+/// Default update base URL: the R2 bucket behind our own domain (see "Custom
+/// domain for R2" in the open decisions table). Every installed version keeps
+/// checking this address, so it never names a hosting provider: R2 can be
+/// swapped for a redirect without touching installs. No trailing slash; the
+/// channel path is appended by the daemon.
+pub const DEFAULT_UPDATE_URL: &str = "https://downloads.sparrowed.com";
 
 #[derive(Debug, thiserror::Error)]
 pub enum ConfigError {

@@ -613,6 +613,14 @@ mod tests {
     }
 
     #[test]
+    fn default_manifest_url_is_our_domain() {
+        assert_eq!(
+            manifest_url(sparrowed_core::config::DEFAULT_UPDATE_URL, "stable"),
+            "https://downloads.sparrowed.com/channels/stable/manifest.json"
+        );
+    }
+
+    #[test]
     fn mirror_url_layout() {
         let urls = mirror_urls(
             "https://dl.example/guest/2026.11.2/Image.zst",

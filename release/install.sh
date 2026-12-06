@@ -1,14 +1,14 @@
 #!/bin/sh
 # sparrowed installer.
 #
-#   curl -fsSL https://<downloads>/install.sh | sh
+#   curl --proto '=https' --tlsv1.2 -fsSL https://downloads.sparrowed.com/install.sh | sh
 #
 # Installs into ~/.sparrowed and ~/Applications/Sparrowed.app (no sudo),
 # ad-hoc signs sparrowed-daemon with the virtualization entitlement, runs
 # `sparrowed setup`, then downloads the guest image through sparrowed's own
 # signed-update path.
 #
-# Integrity: this script pins the sha256 of the app archive below (the script
+# Integrity: this script pins the#   curl --proto '=https' --tlsv1.2 -fsSL https://downloads.sparrowed.com/install.sh | sha256 of the app archive below (the script
 # itself is signed: install.sh.minisig). If `minisign` is installed, the
 # archive's minisign signature is verified as well. Release values are filled
 # in by release/make-install.sh.
@@ -50,7 +50,7 @@ main() {
 	curl -fsSL --proto "$proto" -o "$tmp/sparrowed.tar.xz" "$ARCHIVE_URL" || die "download failed: $ARCHIVE_URL"
 	got=$(shasum -a 256 "$tmp/sparrowed.tar.xz" | cut -d' ' -f1)
 	[ "$got" = "$ARCHIVE_SHA256" ] || die "checksum mismatch (expected $ARCHIVE_SHA256, got $got); not installing"
-	say "✓ sha256 verified"
+	say "✓#   curl --proto '=https' --tlsv1.2 -fsSL https://downloads.sparrowed.com/install.sh | sha256 verified"
 	if command -v minisign >/dev/null 2>&1 && [ -n "$MINISIGN_PUBKEY" ] && [ "${MINISIGN_PUBKEY#@}" = "$MINISIGN_PUBKEY" ]; then
 		curl -fsSL --proto "$proto" -o "$tmp/sparrowed.tar.xz.minisig" "$ARCHIVE_URL.minisig" ||
 			die "could not download the signature"
@@ -99,7 +99,7 @@ main() {
 	# A custom app location is remembered in the LaunchAgent so app updates
 	# and uninstall find it.
 	[ -n "${SPARROWED_APP_DIR:-}" ] && export SPARROWED_APP_DIR
-	# shellcheck disable=SC2086
+	##   curl --proto '=https' --tlsv1.2 -fsSL https://downloads.sparrowed.com/install.sh | shellcheck disable=SC2086
 	"$HOME_DIR/bin/sparrowed" setup ${SPARROWED_SETUP_ARGS:-} </dev/tty || "$HOME_DIR/bin/sparrowed" setup ${SPARROWED_SETUP_ARGS:-} </dev/null
 
 	if [ -z "${SPARROWED_SKIP_GUEST:-}" ]; then
