@@ -811,3 +811,26 @@ overstated it. Against the gates as written:
 | M4: start ≤ 3 s; idle stop; zram; Rosetta; clock after wake | Passed except the clock after a real sleep (only a forced 1 h skew was tested) |
 | M5: signed manifest on R2; A/B update and rollback fault tests | Fault tests pass against a local signed server. No R2 bucket, domain or release key yet |
 | M6: full E2E checklist on an 8 GB M1 | The automated suite passes (53/53). The menu-bar visual check and sleep/wake are manual and still open |
+
+## 6 Dec 2026: first CI runs on GitHub (M0 gate "image builds in CI")
+
+The repo was pushed and made public (bytekat/sparrowed). First runs and the
+fixes they needed:
+
+| Run | Result | Cause, fix |
+| --- | --- | --- |
+| ci 47596112759 | macos job failed in 1 s | `macos-14` runners retired; workflows moved to `macos-15` (binaries still target macOS 14) |
+| guest 47596207433 | failed | gitlab.alpinelinux.org answers runners with HTTP 418; busybox recipe fetched from Alpine's GitHub mirror (same sha256) |
+| guest 47596916334 | failed | Alpine replaced 11 pinned revisions; new weekly `lock-guest` workflow re-resolved them (kernel 6.18.66, busybox r32 for CVE-2026-140044, openssl 3.5.10) |
+| scan 47598920663 | failed | grype not on PATH (fixed), then real findings: Go 1.26.10 stdlib (8 High, 2 Medium) and otel 1.46.0 (2 Medium); Go 1.26.11, otel 1.47.0 via go_get, docker-credential-osxkeychain 0.9.13 (built with Go 1.27.4); cookie 0.18.3 and url 2.5.9 in the app |
+
+Final state on commit "fix(host-tools): docker-credential-osxkeychain 0.9.13":
+
+```
+ci     47602383202  success  (macos-15: lint, test, release build, agent; linux arm64)
+guest  47602383207  success  (kernel + initramfs + root.erofs, check-kernel self-test, QEMU smoke test)
+scan   47602383515  success
+       guest 0 findings (4 triaged) | extras 0 (1) | host-tools 0 (1) | rust 0 | app 0
+CodeQL 47602382663  success
+lock-guest 47598946983 success (pins current)
+```
