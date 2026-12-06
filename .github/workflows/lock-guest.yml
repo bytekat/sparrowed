@@ -1,0 +1,37 @@
+# Re-resolve the pinned Alpine packages (`make lock-guest`) on an arm64 runner.
+#
+# Alpine replaces package revisions in place (for example openssl-dev 3.5.9-r0
+# disappears when 3.5.10-r0 lands), so an exact pin stops installing and the
+# guest build fails. This job runs weekly and on demand: when the pins are
+# stale it fails (so the maintainer is emailed) and uploads the refreshed
+# components.lock.toml as the `lockfile` artifact, to be reviewed, committed,
+# rebuilt and scanned like any other lockfile change.
+name: lock-guest
+on:
+  schedule:
+    - cron: "23 4 * * 1"
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  resolve:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: make lock-guest CONTAINER=docker CONTAINER_CONTEXT=
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lockfile
+          path: components.lock.toml
+      - name: Fail when the pins are stale
+        run: |
+          if git diff --quiet components.lock.toml; then
+            echo "Alpine pins are current."
+          else
+            git diff --stat components.lock.toml
+            git diff components.lock.toml | grep '^[-+][a-z0-9]' | head -60
+            echo "::error::Pinned Alpine packages are stale. Download the 'lockfile' artifact, review, commit, then rebuild the guest and run the scan."
+            exit 1
+          fi
