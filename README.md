@@ -24,10 +24,10 @@ Every release goes to the **beta** channel first and is promoted to
 curl --proto '=https' --tlsv1.2 -fsSL https://downloads.sparrowed.com/channels/beta/install.sh | sh
 ```
 
-A beta install checks the stable channel for updates. To keep receiving betas:
-`sparrowed config set update.channel beta`.
+A beta install stays on the beta channel. To move to stable releases only:
+`sparrowed config set update.channel stable`.
 
-From the first stable release (v0.1.0):
+Once a release has been promoted to stable:
 
 ```sh
 curl --proto '=https' --tlsv1.2 -fsSL https://downloads.sparrowed.com/install.sh | sh

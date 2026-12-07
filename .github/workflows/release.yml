@@ -146,14 +146,22 @@ jobs:
           cp dl/guest/dist/*.zst "$out/guest/$gv/"
           cp dl/app/$v/*.tar.xz "$out/app/$v/"
           archive=$(ls "$out"/app/$v/*.tar.xz)
-          # Published guest artifacts are immutable: same version must mean same bytes.
+          # Published guest artifacts are immutable: once guest $gv is out, its
+          # published bytes are the release's (guest builds are not
+          # byte-reproducible). An app-only release reuses them; change
+          # guest/VERSION to ship a new guest.
+          n=0
           for f in "$out"/guest/$gv/*.zst; do
             if curl -fsSL "$BASE/guest/$gv/$(basename "$f")" -o existing 2>/dev/null; then
-              if [ "$(sha256sum < existing)" != "$(sha256sum < "$f")" ]; then
-                echo "guest $gv/$(basename "$f") already published with different bytes: bump guest/VERSION"; exit 1
-              fi
+              n=$((n + 1))
+              mv existing "$f"
             fi
           done
+          case "$n" in
+          0) echo "guest $gv: new, publishing this build" ;;
+          3) echo "guest $gv: already published, reusing the published files" ;;
+          *) echo "guest $gv: only $n of 3 files published; refusing a mixed guest"; exit 1 ;;
+          esac
           umask 077
           printf '%s\n' "$MINISIGN_KEY" > key
           MIRRORS="https://github.com/${GITHUB_REPOSITORY}/releases/download/" APP_VERSION=$v APP_ARCHIVE=$archive \
@@ -163,7 +171,7 @@ jobs:
           # The beta installer lives under channels/beta/; the root install.sh
           # (the documented one-liner) only ever installs stable, and promote
           # rewrites it. A beta app on the stable channel would be a downgrade.
-          release/make-install.sh "$v" "$BASE/app/$v/$(basename "$archive")" "$archive" "$(tail -1 release/keys/current.pub)" > "$out/channels/beta/install.sh"
+          release/make-install.sh "$v" "$BASE/app/$v/$(basename "$archive")" "$archive" "$(tail -1 release/keys/current.pub)" beta > "$out/channels/beta/install.sh"
           release/sign.sh key "$out/channels/beta/install.sh"
           rm -f key
           # RFC 9116 security.txt on the download host, renewed with every release.
@@ -249,7 +257,7 @@ jobs:
             '.channel="stable" | .issued_at=$i | .expires_at=$e
              | .security = {advisories: $adv, severity: (if $sev == "none" then null else $sev end), prompt_restart: $pr}' \
             beta.json > out/channels/stable/manifest.json
-          release/make-install.sh "$v" "$url" archive.tar.xz "$(tail -1 release/keys/current.pub)" > out/install.sh
+          release/make-install.sh "$v" "$url" archive.tar.xz "$(tail -1 release/keys/current.pub)" stable > out/install.sh
           umask 077; printf '%s\n' "$MINISIGN_KEY" > key
           release/sign.sh key out/channels/stable/manifest.json
           release/sign.sh key out/install.sh
