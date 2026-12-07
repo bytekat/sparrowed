@@ -25,6 +25,8 @@ cp "$here/entitlements/sparrowed-daemon.entitlements" "$root/entitlements/"
 [ -n "$app" ] && cp -R "$app" "$root/Sparrowed.app"
 echo "$version" >"$root/VERSION"
 mkdir -p "$out"
+# tar runs from the staging dir below, so the output path must be absolute.
+out=$(cd "$out" && pwd)
 archive="$out/sparrowed-$version-darwin-arm64.tar.xz"
 (cd "$stage" && COPYFILE_DISABLE=1 XZ_OPT=-9e /usr/bin/tar -cJf "$archive" "sparrowed-$version")
 rm -rf "$stage"
