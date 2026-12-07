@@ -923,3 +923,38 @@ tick) stepped it by 899.8 s right after wake. Passed: drift is under 2 s from th
 first sample after the resync. For the first few seconds after a wake the guest
 clock can still be behind; see `docs/IDEAS.md` (resync on the macOS wake
 notification).
+
+## 7 Dec 2026: VPN DNS (M3) — split DNS and a full-tunnel VPN
+
+**Split DNS**, set up the way VPN clients do it: `/etc/resolver/sparrowed-test.internal`
+pointing at a test DNS server on 127.0.0.1:15353 (`tests/e2e/testdns.py`), which answers
+`*.sparrowed-test.internal` with 10.99.0.7.
+
+| Lookup from a container | gvproxy 0.9.0 | gvproxy 0.9.1 |
+| --- | --- | --- |
+| node:22-alpine `dns.lookup` | `ENOTFOUND` | 10.99.0.7 |
+| alpine `nslookup` (A + AAAA) | NXDOMAIN | 10.99.0.7 |
+| debian `getent ahosts` | 10.99.0.7 | 10.99.0.7 |
+
+0.9.0 answered A through the macOS resolver but forwarded AAAA to `/etc/resolv.conf`'s
+servers (NXDOMAIN); musl fails the whole lookup when any answer is NXDOMAIN. Fixed by
+gvproxy 0.9.1 (#6). `tests/e2e/split-dns.sh`: 6/6.
+
+**Full-tunnel VPN**: Cloudflare WARP (DNS proxy on 127.0.2.2). Checks: node/alpine and
+debian lookups, alpine `nslookup` (no NXDOMAIN), HTTPS from a container
+(`cdn-cgi/trace` shows `warp=on`/`off`), `docker pull`, the split-DNS name,
+`host.docker.internal` to a server on the Mac, a published port on localhost.
+
+| Situation | Result |
+| --- | --- |
+| WARP on, engine started with WARP on | 8/8 |
+| WARP disconnected while sparrowed ran (same gvproxy pid 59688) | 8/8 |
+| WARP reconnected while sparrowed ran (same pid) | 8/8 |
+| Cold starts with WARP on | 1799, 1612, 1604, 1537 ms |
+
+Observation: the first on-demand start after 24 min stopped took 8024 ms
+(`vm_started_ms=1144`, agent hello at guest uptime 2130 ms, Docker ready at 6350 ms;
+normally about 210, 400 and 1240 ms). Every stage was slower, including ones without
+networking, so it was not WARP; most likely the VM's files had left the page cache while
+the Mac was busy. The 3 s cold-start figures are back-to-back restarts; a first start after
+a long idle can be slower. See `docs/IDEAS.md`.

@@ -20,3 +20,9 @@
   clock is behind by the sleep time (899.8 s after a 15 min sleep, measured
   7 Dec 2026). Listening for `NSWorkspaceDidWakeNotification` would resync
   immediately.
+
+- **First start after a long idle.** Back-to-back cold starts take 1.5–2 s, but the first
+  start after 24 min stopped took 8 s on 7 Dec 2026 (every boot stage about 5x slower,
+  probably the VM's files leaving the page cache). Measure this case in the e2e suite
+  (stop, purge the cache or wait, start) and consider reading the guest image ahead
+  (`F_RDADVISE`) when the daemon expects a start.
