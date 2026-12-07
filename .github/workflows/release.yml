@@ -44,18 +44,18 @@ jobs:
     if: github.event_name == 'push'
     runs-on: ubuntu-24.04-arm
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           targets: aarch64-unknown-linux-musl
       - run: sudo apt-get update && sudo apt-get install -y musl-tools zstd qemu-system-arm
       - run: make build/lock.env && make guest KEEP_ROOTFS=1 CONTAINER=docker CONTAINER_CONTEXT=
       - run: make check-kernel-selftest
       - run: ./tests/smoke/qemu-smoke.sh build/guest
-      - uses: actions/attest-build-provenance@v2
+      - uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
         with:
           subject-path: build/guest/dist/*.zst
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: guest
           path: build/guest/
@@ -63,8 +63,8 @@ jobs:
     if: github.event_name == 'push'
     runs-on: macos-15
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
       - run: |
           v=${GITHUB_REF_NAME#v}
           echo "SPARROWED_VERSION=$v" >> "$GITHUB_ENV"
@@ -75,14 +75,14 @@ jobs:
       - run: |
           release/package-app.sh app/src-tauri/target/release/sparrowed-app "$SPARROWED_VERSION" build/dist
           release/package.sh "$SPARROWED_VERSION" target/release build/host-tools build/dist/Sparrowed.app "build/release/app/$SPARROWED_VERSION"
-      - uses: actions/attest-build-provenance@v2
+      - uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
         with:
           subject-path: build/release/app/*/*.tar.xz
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: app
           path: build/release/app/
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: host-tools
           path: build/host-tools/
@@ -94,19 +94,19 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: guest
           path: build/guest
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: host-tools
           path: build/host-tools
-      - uses: anchore/sbom-action/download-syft@v0
+      - uses: anchore/sbom-action/download-syft@e22c389904149dbc22b58101806040fa8d37a610 # v0
       - id: grype
-        uses: anchore/scan-action/download-grype@v6
+        uses: anchore/scan-action/download-grype@1638637db639e0ade3258b51db49a9a137574c3e # v6
       # The action only downloads grype; put it on PATH for release/scan.sh.
       - env:
           GRYPE_CMD: ${{ steps.grype.outputs.cmd }}
@@ -121,12 +121,12 @@ jobs:
       group: release-r2
       cancel-in-progress: false
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: guest
           path: dl/guest
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: app
           path: dl/app
@@ -197,7 +197,7 @@ jobs:
       group: release-r2
       cancel-in-progress: false
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - run: sudo apt-get update && sudo apt-get install -y minisign jq
       - env:
           MINISIGN_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
