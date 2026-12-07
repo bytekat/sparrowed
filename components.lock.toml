@@ -221,13 +221,11 @@ go_get = [
 # Host: gvisor-tap-vsock's gvproxy.
 [src.gvproxy]
 # renovate: datasource=github-releases depName=containers/gvisor-tap-vsock extractVersion=^v(?<version>.+)$
-version = "0.9.0"
-commit = "6dbb5d4fa0033356c72a201346f8350594229868"
-url = "https://github.com/containers/gvisor-tap-vsock/archive/refs/tags/v0.9.0.tar.gz"
-sha256 = "b83e6049623845f626aa09720ba162e630188f3a5d539d5a773457bc5ab61023"
+version = "0.9.1"
+commit = "e161590892af8049457a588201bead5788f604fc"
+url = "https://github.com/containers/gvisor-tap-vsock/archive/refs/tags/v0.9.1.tar.gz"
+sha256 = "ba0e775c4126c2a3bb00b1fd3c79eb85bb46ff11c2b39e5c6abafa08272bc6a7"
 go_get = [
-  "golang.org/x/net@v0.62.0",
-  "golang.org/x/crypto@v0.58.1-0.20261009181718-2f1f834330b2",
   "github.com/insomniacslk/dhcp@v0.0.0-20260719225207-c76316d4aa82",
 ]
 
