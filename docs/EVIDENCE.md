@@ -958,3 +958,31 @@ normally about 210, 400 and 1240 ms). Every stage was slower, including ones wit
 networking, so it was not WARP; most likely the VM's files had left the page cache while
 the Mac was busy. The 3 s cold-start figures are back-to-back restarts; a first start after
 a long idle can be slower. See `docs/IDEAS.md`.
+
+## First public release: v0.1.0 and v0.1.1 on the beta channel (7 Dec 2026)
+
+Closes M5 (signed manifest on the real R2 bucket).
+
+- **v0.1.0** (release run 47771611002, approved by mubasheerck) published guest
+  2026.12.1, the app archive and the beta manifest and installer. The first try
+  (run 47768975352) failed before publishing: `package.sh` with a relative output
+  path; fixed in 0a025c5, tag moved, nothing had been published.
+- **Beta check of v0.1.0 failed:** the beta installer left the install on the
+  stable channel, so the guest download hit `channels/stable/manifest.json` (404).
+  Fixed in PR #7 (installer channel, guest reuse for app-only releases, e2e
+  `FRESH_CHANNEL=beta`). 0.1.0 is never promoted.
+- **v0.1.1** (release run 47778261816, approved by mubasheerck): publish log
+  `guest 2026.12.1: already published, reusing the published files`.
+- Checks from this Mac against the live server:
+  - `channels/beta/manifest.json`: `Signature and comment signature verified`
+    with `release/keys/current.pub`; app 0.1.1, guest 2026.12.1 (sha256 prefixes
+    47aba334…, 9d3a002e…, c9e3c12a…, unchanged from v0.1.0), expires
+    2026-12-21T08:35:27Z.
+  - `channels/beta/install.sh`: signature verified; `VERSION="0.1.1"`, `CHANNEL="beta"`.
+  - `curl --proto '=https' --tlsv1.2 -fsSL https://downloads.sparrowed.com/channels/beta/install.sh | sh`
+    into a throwaway home (`--no-use-context --no-launch-agent`):
+    `✓ update channel: beta`, guest 2026.12.1 staged, `Hello from Docker!`.
+    Install to first hello-world 53 s over the internet (66 MB guest); cold start
+    2578 ms; `sparrowed-daemon 0.1.1 · guest 2026.12.1 · Docker 29.9.3`. Uninstalled
+    with `--delete-data` afterwards.
+- Stable channel and root `install.sh` stay 404 until the promotion (earliest 9 Dec).
