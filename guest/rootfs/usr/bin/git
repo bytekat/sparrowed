@@ -2,6 +2,16 @@
 # sparrowed does not ship git in the VM (decision #14: keep the image small).
 # This stand-in exists so that `docker build <git URL>` (and ADD of a git URL)
 # fails with instructions instead of BuildKit's "unknown scheme git".
+#
+# BuildKit registers its git source only if `git version` succeeds when
+# dockerd starts (buildkit source/git.Supported), so answer that one; every
+# real git command fails with the message, which BuildKit shows as git stderr.
+case "${1:-}" in
+version | --version)
+	echo "git version 0.0.0 (sparrowed stand-in; git is not installed in the VM)"
+	exit 0
+	;;
+esac
 cat >&2 <<'MSG'
 sparrowed: building from a git URL needs git, which sparrowed's VM does not include.
 Clone it on your Mac and build the folder instead:
