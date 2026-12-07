@@ -869,3 +869,35 @@ The first run found a gap: a disk marked clean skips the boot-time `e2fsck -p`,
 so a checksum error first shows up as a mount failure, whose message did not
 mention repair-disk. Fixed in the initramfs (commit "fix(guest): a data disk
 that fails to mount points at repair-disk").
+
+## 7 Dec 2026: full e2e on the installed release build
+
+Release build of `main` (e24d14c, then f6a5e8a) installed with `make install-dev
+PROFILE=release`, guest image from CI. Replaced the old pre-rename dev rig
+(`sparrowedd`); `~/.sparrowed/vm/data.img` kept.
+
+| Suite | Result | Notes |
+| --- | --- | --- |
+| core | 13/13 | cold start worst 1212 ms; hello-world from stopped VM 1394 ms; idle memory 18 MB |
+| update | 19/19 | |
+| fresh-install | 12/12 | install + first hello-world 14 s |
+| app-update | 10/10 | |
+| repair-disk | 9/9 | |
+
+Manual checks on the installed build:
+
+- seccomp: `Seccomp: 2`, `SecurityOptions=[name=seccomp,profile=builtin name=cgroupns]`.
+- zram: `/dev/zram0` 745396 KiB swap, zstd.
+- CPU use (new): one busy-loop container on 4 CPUs → `4 CPUs (25% in use)`; after stopping it → `0% in use`.
+- Restart: a `--restart unless-stopped` nginx and a volume survive `sparrowed restart`
+  (6 s) and a daemon shutdown + `sparrowed start`; the published port answers 200 after both.
+- git-URL build: the first installed image still showed BuildKit's `unknown scheme git:
+  not found`. BuildKit v0.34.2 enables git sources only if `git version` succeeds at
+  dockerd start; the stand-in now answers that (f6a5e8a). Result:
+  `git stderr: sparrowed: building from a git URL needs git, which sparrowed's VM does not
+  include. Clone it on your Mac and build the folder instead: …`. core.sh now checks it.
+
+Test fixes found on the way: the port-8080 check counted another local server
+(`http-server` on `*:8080`) as sparrowed's; it now counts gvproxy only and checks the
+Compose app's reply. `make fetch-guest` now creates `build/guest/dist/*.zst` for the
+update suites.
