@@ -17,6 +17,16 @@ keep using the normal `docker` and `docker compose` commands.
 
 ## Installing
 
+Every release goes to the **beta** channel first and is promoted to
+**stable** unchanged after at least 48 hours. To install the current beta:
+
+```sh
+curl --proto '=https' --tlsv1.2 -fsSL https://downloads.sparrowed.com/channels/beta/install.sh | sh
+```
+
+A beta install checks the stable channel for updates. To keep receiving betas:
+`sparrowed config set update.channel beta`.
+
 From the first stable release (v0.1.0):
 
 ```sh
