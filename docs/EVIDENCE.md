@@ -901,3 +901,25 @@ Test fixes found on the way: the port-8080 check counted another local server
 (`http-server` on `*:8080`) as sparrowed's; it now counts gvproxy only and checks the
 Compose app's reply. `make fetch-guest` now creates `build/guest/dist/*.zst` for the
 update suites.
+
+## 7 Dec 2026: clock after a real sleep (M4 / E2E checklist)
+
+Engine running with a container (so idle stop could not interfere), then
+`pmset sleepnow`; the Mac slept about 15 minutes. Guest vs Mac clock, busybox
+`date` (1 s resolution, so about ±1 s):
+
+```
+before sleep: drift +0.2 s at 10:02:05
+pmset sleepnow at 10:02:13
+woke at 10:17:19 after about 901s asleep
+  +0s: drift -899.8 s
+  +2s: drift +0.6 s
+  +4s … +30s: drift between -0.4 s and +0.5 s
+INFO sparrowed_daemon::engine: guest clock sync woke=true stepped=true drift_ms=899828
+```
+
+The guest clock stops while the Mac sleeps; the daemon's wake detection (5 s
+tick) stepped it by 899.8 s right after wake. Passed: drift is under 2 s from the
+first sample after the resync. For the first few seconds after a wake the guest
+clock can still be behind; see `docs/IDEAS.md` (resync on the macOS wake
+notification).

@@ -375,7 +375,7 @@ Claude Code builds Sparrowed on the reference Mac in seven milestones. Each ends
 | **M5** Updates | `sparrowed-update` (minisign manifest, sha256, expiry, no downgrade), A/B slots, automatic rollback, `update`/`rollback` commands, release tooling | Signed manifest on R2, A/B update and auto-rollback pass the fault tests | A→B upgrade against a local signed manifest; each rejection path refused; broken image rolls back |
 | **M6** App and distribution | Tauri menu-bar app, `install.sh`, LaunchAgent, `setup`/`doctor`/`reset`/`uninstall`, SBOM and scan, release and resign workflows, README | The full E2E checklist passes on an 8 GB M1 Mac | Full end-to-end checklist below |
 
-**Still open under the authoritative gates (6 Dec 2026):** M3, VPN DNS (no VPN available to test); M4, clock after a real sleep; M5, a signed manifest on the real R2 bucket (keys exist since 6 Dec; needs the first release); M6, the remaining unchecked items of the checklist below. Everything else in the gates is met; see `docs/EVIDENCE.md`.
+**Still open under the authoritative gates (7 Dec 2026):** M3, VPN DNS (no VPN available to test); M5, a signed manifest on the real R2 bucket (keys exist since 6 Dec; needs the first release); M6, the remaining unchecked items of the checklist below. Everything else in the gates is met; see `docs/EVIDENCE.md`.
 
 **Rules for the hand-off**
 
@@ -434,7 +434,7 @@ End-to-end tests can't run on GitHub-hosted runners: [arm64 macOS runners don't 
 - [x] `docker run --platform linux/amd64 alpine uname -m` prints `x86_64`.
 - [x] Published ports listen on 127.0.0.1 only (`lsof -iTCP -sTCP:LISTEN`), also `[::1]`.
 - [x] Idle stop fires (timeout set to 1 minute in the test), and the next `docker ps` boots the VM again.
-- [ ] Clock drift under 2 s after sleep and wake (manual: `pmset sleepnow`). **Not run overnight** (it would sleep the Mac). Drift correction is tested by skewing the guest clock by 1 h; wake detection has a unit test.
+- [x] Clock drift under 2 s after sleep and wake (manual: `pmset sleepnow`). 15 min real sleep on 7 Dec: the daemon stepped the guest clock by 899.8 s on wake; drift within ±0.6 s from 2 s after wake (see `docs/EVIDENCE.md`).
 - [x] Guest upgrade from slot A to B succeeds against a local manifest server signed with the test key.
 - [x] The updater rejects a bad sha256, a bad signature, an expired manifest and a downgrade (plus an oversized artifact and an untrusted key).
 - [x] A deliberately broken guest image triggers automatic rollback to the previous slot.

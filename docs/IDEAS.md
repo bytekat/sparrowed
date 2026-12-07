@@ -14,3 +14,9 @@
   the bundled binaries and their modules), generated from the SBOMs.
 - Match Docker Desktop's background monitors by code-signing identity (Team ID)
   instead of executable name, to survive renames (see decision #19).
+
+- **Resync the guest clock on the macOS wake notification.** Today the daemon
+  notices a wake on its 5 s tick, so for up to about 5 s after a wake the guest
+  clock is behind by the sleep time (899.8 s after a 15 min sleep, measured
+  7 Dec 2026). Listening for `NSWorkspaceDidWakeNotification` would resync
+  immediately.
