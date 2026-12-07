@@ -2,7 +2,7 @@
 
 Sparrowed ships no library with a known vulnerability. As of 6 Nov 2026 every
 upstream release we bundle still embeds vulnerable Go modules: Docker Engine
-29.9.3, containerd 2.4.2, runc 1.5.2, the docker CLI 29.9.3, buildx 0.38.2,
+29.9.3, containerd 2.4.3, runc 1.5.2, the docker CLI 29.9.3, buildx 0.38.2,
 compose 5.7.0 and gvproxy 0.9.0, the newest release of each. The CLI's release
 binary is also built in GOPATH mode, which records no module versions, so
 scanners could not even see its libraries. busybox's wget has a flaw that
