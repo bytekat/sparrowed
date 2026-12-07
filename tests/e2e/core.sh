@@ -2,7 +2,7 @@
 # Core end-to-end checklist against the installed sparrowed (~/.sparrowed):
 # cold start, hello-world from a stopped VM, Compose sample, bind mounts,
 # amd64 via Rosetta, ports on 127.0.0.1 only, loopback-bound ports, idle stop,
-# clock resync, idle memory. Every docker command targets sparrowed
+# git-URL build message, clock resync, idle memory. Every docker command targets sparrowed
 # explicitly (DOCKER_HOST); the user's current Docker context is untouched.
 set -eu
 repo=$(cd "$(dirname "$0")/../.." && pwd)
@@ -42,11 +42,22 @@ el=$((t1 - t0))
 [ "$hw" = ok ] && [ "$el" -lt 5000 ] && ok "hello-world from stopped VM in ${el} ms (< 5 s)" || bad "hello-world from stopped VM: $hw, ${el} ms"
 
 echo "== Compose sample (web + Postgres + Redis)"
-(cd tests/e2e/compose && "$DC" --project-directory . -f compose.yaml up -d --build --wait >/dev/null 2>&1)
-code=$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/)
-[ "$code" = 200 ] && ok "curl localhost:8080 -> 200" || bad "curl localhost:8080 -> $code"
-l=$(lsof -nP -iTCP:8080 -sTCP:LISTEN | awk 'NR>1 {print $9}' | sort -u | tr '\n' ' ')
-case "$l" in *"*:8080"* | *"0.0.0.0:8080"*) bad "port 8080 listens beyond loopback: $l" ;; *) ok "port 8080 listens on loopback only: $l" ;; esac
+if ! (cd tests/e2e/compose && "$DC" --project-directory . -f compose.yaml up -d --build --wait >"$repo/build/e2e-compose.log" 2>&1); then
+	bad "docker compose up failed:"
+	tail -20 "$repo/build/e2e-compose.log" | sed 's/^/   /'
+fi
+# Check the body too: another program on this Mac may also serve port 8080.
+body=$(curl -s -w ' %{http_code}' http://localhost:8080/ || true)
+case "$body" in *'"postgres"'*' 200') ok "curl localhost:8080 -> 200 from the Compose app" ;; *) bad "curl localhost:8080 -> $body" ;; esac
+# Only sparrowed's own listeners count (gvproxy forwards published ports).
+l=$(lsof -nP -iTCP:8080 -sTCP:LISTEN | awk 'NR>1 && $1 ~ /^(gvproxy|sparrowed)/ {print $9}' | sort -u | tr '\n' ' ')
+others=$(lsof -nP -iTCP:8080 -sTCP:LISTEN | awk 'NR>1 && $1 !~ /^(gvproxy|sparrowed)/ {print $1 "(" $2 ") " $9}' | sort -u | tr '\n' ' ')
+[ -n "$others" ] && echo "   note: other programs also listen on 8080: $others"
+case "$l" in
+"") bad "sparrowed does not listen on 8080" ;;
+*"*:8080"* | *"0.0.0.0:8080"* | *"[::]:8080"*) bad "port 8080 listens beyond loopback: $l" ;;
+*) ok "port 8080 listens on loopback only: $l" ;;
+esac
 (cd tests/e2e/compose && "$DC" --project-directory . -f compose.yaml down >/dev/null 2>&1)
 
 echo "== loopback-bound published port (-p 127.0.0.1:8082:80)"
@@ -67,6 +78,15 @@ echo "from-mac" >"$B/mac.txt"
 echo "== linux/amd64 through Rosetta"
 m=$("$D" run --rm --platform linux/amd64 alpine:3.24 uname -m)
 [ "$m" = x86_64 ] && ok "uname -m on linux/amd64 = x86_64" || bad "uname -m = $m"
+
+echo "== docker build from a git URL explains the clone-first workaround"
+# No git in the VM (decision #14); the stand-in must reach the user, not
+# BuildKit's "unknown scheme git". Fails before any network access.
+out=$("$D" build -q https://github.com/docker-library/hello-world.git 2>&1 || true)
+case "$out" in
+*"Clone it on your Mac"*) ok "git URL build shows the clone-first message" ;;
+*) bad "git URL build: $(echo "$out" | grep -m1 ERROR)" ;;
+esac
 
 echo "== clock resync"
 "$G" date -u -s "$(date -u -v-1H '+%Y-%m-%d %H:%M:%S')" >/dev/null 2>&1

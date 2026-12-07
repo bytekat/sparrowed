@@ -119,6 +119,9 @@ check-kernel-selftest:
 fetch-guest:
 	@echo "fetch-guest: download the CI artifact 'guest-image' for the current commit:"
 	gh run download --repo bytekat/sparrowed --name guest-image --dir build/guest
+	@# The artifact has no dist/: make the compressed copies the update e2e tests use.
+	@mkdir -p build/guest/dist
+	for f in Image initramfs root.erofs; do zstd -19 -T0 -q -f build/guest/$$f -o build/guest/dist/$$f.zst; done
 
 host-tools: build/lock.env third-party-darwin
 	@mkdir -p build/host-tools
