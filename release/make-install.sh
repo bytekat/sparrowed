@@ -1,12 +1,15 @@
 #!/bin/sh
 # Fill in release/install.sh for one release.
-#   release/make-install.sh <version> <archive url> <archive file> <minisign public key (base64 line)> > install.sh
+#   release/make-install.sh <version> <archive url> <archive file> <minisign public key (base64 line)> [channel] > install.sh
+# channel: stable (default) or beta; the beta installer puts the install on beta.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 version=${1:?version}
 url=${2:?archive url}
 archive=${3:?archive file}
 pubkey=${4:-}
+channel=${5:-stable}
+case "$channel" in stable | beta) ;; *) echo "make-install.sh: channel must be stable or beta" >&2; exit 1 ;; esac
 sha=$(shasum -a 256 "$archive" | cut -d' ' -f1)
 sed -e "s|@VERSION@|$version|" -e "s|@ARCHIVE_URL@|$url|" -e "s|@ARCHIVE_SHA256@|$sha|" \
-	-e "s|@MINISIGN_PUBKEY@|$pubkey|" "$here/install.sh"
+	-e "s|@MINISIGN_PUBKEY@|$pubkey|" -e "s|@CHANNEL@|$channel|" "$here/install.sh"

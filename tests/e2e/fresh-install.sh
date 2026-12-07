@@ -34,16 +34,20 @@ export SPARROWED_UPDATE_TEST_PUBKEY
 echo "== building release binaries (sparrowed-daemon with test-keys)"
 cargo build -q --release -p sparrowed-daemon -p sparrowed-cli --features sparrowed-daemon/test-keys --target-dir target/testkeys
 rm -rf "$REL" "$E"
-mkdir -p "$REL/channels/stable" "$REL/guest/$G" "$REL/app/$V" "$E"
+# FRESH_CHANNEL=beta tests the beta installer with only a beta channel
+# published, as for a first release before its promotion to stable.
+CH=${FRESH_CHANNEL:-stable}
+echo "== channel: $CH"
+mkdir -p "$REL/channels/$CH" "$REL/guest/$G" "$REL/app/$V" "$E"
 app=""
 [ -d build/dist/Sparrowed.app ] && app=build/dist/Sparrowed.app
 archive=$(release/package.sh "$V" target/testkeys/release build/host-tools "$app" "$REL/app/$V")
 minisign -S -s "$KEYS/test.key" -m "$archive" -t "e2e archive" >/dev/null </dev/null
 cp "$GUEST_DIST"/*.zst "$REL/guest/$G/"
-KEY_ID=test release/make-manifest.sh stable "http://127.0.0.1:$PORT" "$REL/guest/$G" "$G" >"$REL/channels/stable/manifest.json"
-minisign -S -s "$KEYS/test.key" -m "$REL/channels/stable/manifest.json" -t "e2e manifest" >/dev/null </dev/null
+KEY_ID=test release/make-manifest.sh "$CH" "http://127.0.0.1:$PORT" "$REL/guest/$G" "$G" >"$REL/channels/$CH/manifest.json"
+minisign -S -s "$KEYS/test.key" -m "$REL/channels/$CH/manifest.json" -t "e2e manifest" >/dev/null </dev/null
 release/make-install.sh "$V" "http://127.0.0.1:$PORT/app/$V/$(basename "$archive")" "$archive" \
-	"$(tail -1 "$KEYS/test.pub")" >"$REL/install.sh"
+	"$(tail -1 "$KEYS/test.pub")" "$CH" >"$REL/install.sh"
 (cd "$REL" && exec python3 -m http.server "$PORT" --bind 127.0.0.1 >/dev/null 2>&1) &
 srv=$!
 cleanup() {
@@ -78,6 +82,10 @@ else
 	exit 1
 fi
 "$SPARROWED_HOME/bin/sparrowed" status | head -3
+if [ "$CH" = beta ]; then
+	grep -q 'channel = "beta"' "$SPARROWED_HOME/config.toml" &&
+		ok "the beta installer put the install on the beta channel" || bad "update channel is not beta"
+fi
 codesign -d --entitlements - "$SPARROWED_HOME/bin/sparrowed-daemon" 2>&1 | grep -q com.apple.security.virtualization &&
 	ok "installed sparrowed-daemon carries the virtualization entitlement" || bad "entitlement missing"
 [ -d "$SPARROWED_APP_DIR/Sparrowed.app" ] && ok "Sparrowed.app installed" || echo "SKIP: no app bundle in archive"

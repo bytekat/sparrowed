@@ -22,6 +22,8 @@ VERSION="@VERSION@"
 ARCHIVE_URL="@ARCHIVE_URL@"
 ARCHIVE_SHA256="@ARCHIVE_SHA256@"
 MINISIGN_PUBKEY="@MINISIGN_PUBKEY@"
+# Update channel this installer was published on (stable or beta).
+CHANNEL="@CHANNEL@"
 
 HOME_DIR=${SPARROWED_HOME:-$HOME/.sparrowed}
 APP_DIR=${SPARROWED_APP_DIR:-$HOME/Applications}
@@ -99,8 +101,22 @@ main() {
 	# A custom app location is remembered in the LaunchAgent so app updates
 	# and uninstall find it.
 	[ -n "${SPARROWED_APP_DIR:-}" ] && export SPARROWED_APP_DIR
-	##   curl --proto '=https' --tlsv1.2 -fsSL https://downloads.sparrowed.com/install.sh | shellcheck disable=SC2086
-	"$HOME_DIR/bin/sparrowed" setup ${SPARROWED_SETUP_ARGS:-} </dev/tty || "$HOME_DIR/bin/sparrowed" setup ${SPARROWED_SETUP_ARGS:-} </dev/null
+	# The beta installer keeps the install on the beta channel, so the guest
+	# image below (and later updates) come from where this release lives.
+	if [ "$CHANNEL" = beta ]; then
+		"$HOME_DIR/bin/sparrowed" config set update.channel beta >/dev/null ||
+			die "could not set the update channel to beta"
+		say "✓ update channel: beta"
+	fi
+	# Interactive when a terminal is available (curl | sh keeps one on
+	# /dev/tty); otherwise run setup with no input.
+	if (: </dev/tty) 2>/dev/null; then
+		# shellcheck disable=SC2086
+		"$HOME_DIR/bin/sparrowed" setup ${SPARROWED_SETUP_ARGS:-} </dev/tty
+	else
+		# shellcheck disable=SC2086
+		"$HOME_DIR/bin/sparrowed" setup ${SPARROWED_SETUP_ARGS:-} </dev/null
+	fi
 
 	if [ -z "${SPARROWED_SKIP_GUEST:-}" ]; then
 		say "Downloading the guest image…"

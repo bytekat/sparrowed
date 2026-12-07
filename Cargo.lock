@@ -881,7 +881,7 @@ dependencies = [
 
 [[package]]
 name = "sparrowed-agent"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "nix",
@@ -896,7 +896,7 @@ dependencies = [
 
 [[package]]
 name = "sparrowed-cli"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -912,7 +912,7 @@ dependencies = [
 
 [[package]]
 name = "sparrowed-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "http-body-util",
  "hyper",
@@ -929,7 +929,7 @@ dependencies = [
 
 [[package]]
 name = "sparrowed-daemon"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "http-body-util",
@@ -951,7 +951,7 @@ dependencies = [
 
 [[package]]
 name = "sparrowed-proto"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -960,7 +960,7 @@ dependencies = [
 
 [[package]]
 name = "sparrowed-update"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "hex",
  "jiff",
@@ -977,7 +977,7 @@ dependencies = [
 
 [[package]]
 name = "sparrowed-vm"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "block2",
  "dispatch2",
@@ -1305,7 +1305,7 @@ checksum = "8c3b93199df0ab874cdf0c6a94f0a0dc3423fe41f1cafb62b8bd7b1deb277aef"
 
 [[package]]
 name = "xtask"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "hex",
