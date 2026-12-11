@@ -74,7 +74,7 @@ zstd-libs = "1.6.0-r1"
 [alpine.kernel]
 package = "linux-virt"
 # renovate: datasource=repology depName=alpine_3_24/linux-virt versioning=loose
-version = "6.18.66-r0"
+version = "6.18.67-r0"
 
 # Build-container tools (not shipped, except busybox-static as the initramfs shell)
 [alpine.build_tools]
@@ -91,8 +91,8 @@ abuild = "3.17.0-r0"
 build-base = "0.5-r4"
 coreutils = "9.11-r0"
 file = "5.47-r2"
-libseccomp-dev = "2.6.1-r0"
-libseccomp-static = "2.6.1-r0"
+libseccomp-dev = "2.6.2-r0"
+libseccomp-static = "2.6.2-r0"
 linux-headers = "7.0.0-r1"
 openssl-dev = "3.5.10-r0"
 perl = "5.42.3-r0"
