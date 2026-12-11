@@ -1,4 +1,9 @@
-# sparrowed
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/brand/sparrowed_horizontal_logo_dark_bg.svg">
+    <img src="docs/brand/sparrowed_horizontal_logo_no_bg.svg" alt="Sparrowed" width="320">
+  </picture>
+</h1>
 
 A minimal, open-source container engine for Apple-silicon Macs. One Rust
 daemon (`sparrowed-daemon`) boots a small Alpine Linux VM through Apple's
