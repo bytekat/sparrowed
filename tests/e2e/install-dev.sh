@@ -33,4 +33,12 @@ if [ -f "$repo/build/guest/Image" ]; then
 	ln -sfn "$version" "$home/images/current"
 	echo "installed guest image $version"
 fi
+# A daemon that is already running keeps executing the old binary until it
+# exits, so the e2e suite would test the previous build. Stop the engine and
+# shut the daemon down; the next `sparrowed` command starts the new one.
+if [ -S "$home/run/daemon.sock" ] && curl -s --max-time 5 --unix-socket "$home/run/daemon.sock" http://x/_ping >/dev/null 2>&1; then
+	"$home/bin/sparrowed" stop >/dev/null 2>&1 || true
+	curl -s --max-time 10 --unix-socket "$home/run/daemon.sock" -X POST http://x/v1/shutdown >/dev/null 2>&1 || true
+	echo "stopped the running sparrowed-daemon (the next command starts the new build)"
+fi
 echo "installed sparrowed into $home"

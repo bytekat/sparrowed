@@ -1,5 +1,6 @@
 #!/bin/sh
-# App self-update: install 0.1.0 into an isolated home, publish 0.1.1 in a
+# App self-update: install the current version into an isolated home, publish
+# the next patch version in a
 # signed manifest, `sparrowed update` downloads + verifies + stages it, and
 # the daemon installs it only once the engine is stopped (never interrupting
 # containers), then exits so it can be restarted on the new binary.
@@ -7,7 +8,8 @@ set -eu
 repo=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$repo"
 OLD=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
-NEW=${NEW:-0.1.1}
+# The next patch version, so the test keeps working after every bump.
+NEW=${NEW:-$(echo "$OLD" | awk -F. '{ print $1 "." $2 "." $3 + 1 }')}
 # The guest image `make guest` built (version from guest/VERSION).
 G=${G:-$(cat guest/VERSION)}
 GUEST_DIST=${GUEST_DIST:-build/guest/dist}
