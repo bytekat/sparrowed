@@ -28,7 +28,7 @@ on:
         options: [none, low, medium, high, critical]
         default: none
       advisories:
-        description: "Space-separated advisory IDs fixed (CVE-..., GHSA-..., GO-...)"
+        description: "Space-separated advisory IDs fixed (CVE-..., GHSA-..., GO-..., RUSTSEC-...)"
         type: string
         default: ""
       prompt_restart:
@@ -227,7 +227,7 @@ jobs:
           # Security metadata: validated here, never interpolated into the script.
           case "$SEVERITY" in none|low|medium|high|critical) ;; *) echo "bad severity"; exit 1 ;; esac
           for a in $ADVISORIES; do
-            printf '%s' "$a" | grep -Eqx 'CVE-[0-9]{4}-[0-9]{4,}|GHSA(-[23456789cfghjmpqrvwx]{4}){3}|GO-[0-9]{4}-[0-9]{4,}' ||
+            printf '%s' "$a" | grep -Eqx 'CVE-[0-9]{4}-[0-9]{4,}|GHSA(-[23456789cfghjmpqrvwx]{4}){3}|GO-[0-9]{4}-[0-9]{4,}|RUSTSEC-[0-9]{4}-[0-9]{4}' ||
               { echo "bad advisory id: $a"; exit 1; }
           done
           if [ "$SEVERITY" = none ]; then

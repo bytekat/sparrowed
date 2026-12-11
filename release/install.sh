@@ -8,7 +8,7 @@
 # `sparrowed setup`, then downloads the guest image through sparrowed's own
 # signed-update path.
 #
-# Integrity: this script pins the#   curl --proto '=https' --tlsv1.2 -fsSL https://downloads.sparrowed.com/install.sh | sha256 of the app archive below (the script
+# Integrity: this script pins the sha256 of the app archive below (the script
 # itself is signed: install.sh.minisig). If `minisign` is installed, the
 # archive's minisign signature is verified as well. Release values are filled
 # in by release/make-install.sh.
@@ -52,7 +52,7 @@ main() {
 	curl -fsSL --proto "$proto" -o "$tmp/sparrowed.tar.xz" "$ARCHIVE_URL" || die "download failed: $ARCHIVE_URL"
 	got=$(shasum -a 256 "$tmp/sparrowed.tar.xz" | cut -d' ' -f1)
 	[ "$got" = "$ARCHIVE_SHA256" ] || die "checksum mismatch (expected $ARCHIVE_SHA256, got $got); not installing"
-	say "✓#   curl --proto '=https' --tlsv1.2 -fsSL https://downloads.sparrowed.com/install.sh | sha256 verified"
+	say "✓ sha256 verified"
 	if command -v minisign >/dev/null 2>&1 && [ -n "$MINISIGN_PUBKEY" ] && [ "${MINISIGN_PUBKEY#@}" = "$MINISIGN_PUBKEY" ]; then
 		curl -fsSL --proto "$proto" -o "$tmp/sparrowed.tar.xz.minisig" "$ARCHIVE_URL.minisig" ||
 			die "could not download the signature"
