@@ -26,3 +26,21 @@
   probably the VM's files leaving the page cache). Measure this case in the e2e suite
   (stop, purge the cache or wait, start) and consider reading the guest image ahead
   (`F_RDADVISE`) when the daemon expects a start.
+
+## Deferred from the M7–M12 roadmap (11 Dec 2026)
+
+- **Paid items, when donations allow:** Apple notarization and a Homebrew cask
+  ($99/year Apple Developer Program), and the iPhone remote app (same account).
+- **Containers on the phone itself (Android):** blocked while Android limits its
+  virtualization framework to system apps; revisit if Google opens it, or as a
+  developer-mode (adb/Shizuku) experiment outside Play.
+- **Corporate certificate trust:** export the Mac keychain's trusted roots into
+  the VM, BuildKit and optionally containers, for TLS-intercepting proxies
+  (Zscaler-style).
+- **A public conformance dashboard:** the moby integration suite, docker/cli and
+  Compose e2e run against Sparrowed and other runtimes.
+- **Agent sandboxes:** a separate VM per AI-agent session with an egress
+  allow-list and phone approval.
+- **Local HTTPS domains** for containers (`*.sparrowed.local` with a local CA).
+- **Phone push notifications** (FCM for the Play build, UnifiedPush/ntfy for
+  F-Droid), after the M12 app ships.
