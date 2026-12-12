@@ -11,6 +11,7 @@ mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 install -m 0755 "$bin" "$app/Contents/MacOS/Sparrowed"
 here=$(cd "$(dirname "$0")/.." && pwd)
 cp "$here/app/src-tauri/icons/icon.png" "$app/Contents/Resources/icon.png"
+cp "$here/app/src-tauri/icons/AppIcon.icns" "$app/Contents/Resources/AppIcon.icns"
 # One source for the bundle id: the Tauri runtime reads the same value.
 bundle_id=$(/usr/bin/plutil -extract identifier raw -o - "$here/app/src-tauri/tauri.conf.json")
 [ -n "$bundle_id" ] || { echo "no identifier in tauri.conf.json" >&2; exit 1; }
@@ -26,6 +27,7 @@ cat >"$app/Contents/Info.plist" <<PLIST
 	<key>CFBundleShortVersionString</key><string>$version</string>
 	<key>CFBundleExecutable</key><string>Sparrowed</string>
 	<key>CFBundlePackageType</key><string>APPL</string>
+	<key>CFBundleIconFile</key><string>AppIcon</string>
 	<key>LSMinimumSystemVersion</key><string>14.0</string>
 	<key>LSUIElement</key><true/>
 	<key>NSHighResolutionCapable</key><true/>
