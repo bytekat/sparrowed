@@ -986,3 +986,27 @@ Closes M5 (signed manifest on the real R2 bucket).
     2578 ms; `sparrowed-daemon 0.1.1 · guest 2026.12.1 · Docker 29.9.3`. Uninstalled
     with `--delete-data` afterwards.
 - Stable channel and root `install.sh` stay 404 until the promotion (earliest 9 Dec).
+
+## v0.1.2 on the beta channel (12 Dec 2026)
+
+- Contents: serde_json 1.0.157 (RUSTSEC-2026-0649, -0650, -0659); Go 1.27.5 and
+  golang.org/x/net 0.64.0 in every bundled Go component, x/crypto v0.61.0,
+  docker-credential-osxkeychain 0.9.14 (GO-2026-7037, -7038, -7039, -7049, -7051,
+  -7052); guest 2026.12.2 (linux-virt 6.18.67, libseccomp 2.6.2 after Alpine
+  replaced the 6.18.66 / 2.6.1 pins in place); installer message fixed; new logo.
+- PR #8 checks: ci, guest (build + QEMU boot), scan (0 untriaged), CodeQL, app all
+  green. Local `make e2e` with the CI guest artifact: core, update, fresh-install,
+  app-update, repair-disk, split-dns, fresh-install-beta all PASS; cold starts
+  1507/1522/1451 ms; `docker --context sparrowed version`: server Go go1.27.5; the
+  VM's dockerd, containerd and runc carry go1.27.5.
+- Release run 48918174008 (tag v0.1.2 on b712dda): guest, app, scan, publish success.
+- `channels/beta/manifest.json` and `channels/beta/install.sh`: `Signature and
+  comment signature verified` with `release/keys/current.pub`; app 0.1.2, guest
+  2026.12.2, expires 2026-12-26T02:56:35Z; `VERSION="0.1.2"`, `CHANNEL="beta"`;
+  the installer prints `✓ sha256 verified`.
+- Internet install into a throwaway home (`--no-use-context --no-launch-agent`):
+  `Hello from Docker!` 54 s after starting the install; cold start 2042 ms;
+  `sparrowed-daemon 0.1.2 · guest 2026.12.2 · Docker 29.9.3`, engine Go go1.27.5.
+  Removed afterwards.
+- Promotion to stable: from 14 Dec 2026 (48 h on beta), severity low, advisories
+  as above.
