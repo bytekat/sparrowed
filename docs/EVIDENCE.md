@@ -1010,3 +1010,22 @@ Closes M5 (signed manifest on the real R2 bucket).
   Removed afterwards.
 - Promotion to stable: from 14 Dec 2026 (48 h on beta), severity low, advisories
   as above.
+
+## v0.1.2 promoted to stable (14 Dec 2026)
+
+- Promote run 49241743800 (dispatch: tag v0.1.2, severity low, the nine
+  advisories above, `prompt_restart=false`; approved by mubasheerck), started
+  54 h after `app-0.1.2` was published on beta (48 h required): success.
+- `channels/stable/manifest.json` and the root `install.sh`: `Signature and
+  comment signature verified` with `release/keys/current.pub` (trusted comments
+  dated 2026-12-14T08:14:36Z); channel stable, app 0.1.2 (sha256 8fa9bbdf…),
+  guest 2026.12.2, expires 2026-12-28T08:14:36Z, `security.severity` low with
+  RUSTSEC-2026-0649, -0650, -0659 and GO-2026-7037, -7038, -7039, -7049, -7051,
+  -7052; `VERSION="0.1.2"`, `CHANNEL="stable"`.
+- GitHub: `app-0.1.2` is no longer a prerelease and is marked Latest;
+  `manifest-stable.json(.minisig)` attached.
+- `curl --proto '=https' --tlsv1.2 -fsSL https://downloads.sparrowed.com/install.sh | sh`
+  into a throwaway home (stock PATH, `--no-use-context --no-launch-agent`):
+  `Hello from Docker!` 58 s after starting the install; cold start 2164 ms;
+  `sparrowed-daemon 0.1.2 · guest 2026.12.2 · Docker 29.9.3`, engine Go go1.27.5;
+  `sparrowed update --check`: up to date. Removed with `uninstall --delete-data`.
