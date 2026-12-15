@@ -559,8 +559,7 @@ fn main() {
             let paths_ev = paths2.clone();
             let shared_ev = shared2.clone();
             TrayIconBuilder::with_id(TRAY_ID)
-                .icon(icon)
-                .icon_as_template(true)
+                .icon_templated(icon)
                 .tooltip("Sparrowed")
                 .menu(&menu)
                 .show_menu_on_left_click(true)
