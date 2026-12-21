@@ -198,7 +198,7 @@ go_get = [
 # Host: docker compose plugin.
 [src.compose]
 # renovate: datasource=github-releases depName=docker/compose extractVersion=^v(?<version>.+)$
-version = "5.7.0"
+version = "5.8.1"
 commit = "5bceecf985347fcf6dd23029ce440b502a0d4301"
 url = "https://github.com/docker/compose/archive/refs/tags/v5.7.0.tar.gz"
 sha256 = "98f5b7dd4a66d8a2d9289e918fa0f63e5ff9821623950e53e633571a78b30d63"
