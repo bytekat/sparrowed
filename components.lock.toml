@@ -131,7 +131,7 @@ darwin_arm64 = { url = "https://go.dev/dl/go1.27.5.darwin-arm64.tar.gz", sha256 
 # Guest: dockerd + docker-proxy.
 [src.moby]
 # renovate: datasource=github-tags depName=moby/moby extractVersion=^docker-v(?<version>.+)$
-version = "29.9.3"
+version = "29.10.2"
 commit = "70efc0e31da3a115fc87574d1b786fa2b867c346"
 url = "https://github.com/moby/moby/archive/refs/tags/docker-v29.9.3.tar.gz"
 sha256 = "cd6ce54e46ac19f5dd0b5226a9b292965ba542bc16bdf9edbbca946da8930b15"
