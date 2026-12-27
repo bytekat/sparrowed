@@ -147,7 +147,7 @@ go_get = [
 # Guest: containerd + containerd-shim-runc-v2.
 [src.containerd]
 # renovate: datasource=github-releases depName=containerd/containerd extractVersion=^v(?<version>.+)$
-version = "2.4.3"
+version = "2.4.4"
 commit = "4c315d1b6e22360ebab31214e9e4302f503988df"
 url = "https://github.com/containerd/containerd/archive/refs/tags/v2.4.3.tar.gz"
 sha256 = "8358a8a09b482f86dd16398503ec76841bb8ea9bc6facc3322d83a55fbd6dac4"
